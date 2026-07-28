@@ -162,8 +162,14 @@ function setupDragDrop(element, ip, isLocal) {
     const files = Array.from(e.dataTransfer.files);
     for (const file of files) {
       try {
+        // file.path больше не существует в современных версиях Electron
+        const filePath = window.electronAPI.getPathForFile(file);
+        if (!filePath) {
+          log(`✗ Не удалось определить путь к "${file.name}"`, 'error');
+          continue;
+        }
         log(`Sending "${file.name}" to ${isLocal ? 'yourself' : ip}...`, 'info');
-        await window.electronAPI.sendFile(targetIP, file.path);
+        await window.electronAPI.sendFile(targetIP, filePath);
         log(`✓ Successfully sent "${file.name}"`, 'success');
         filesTransferred++;
         updateStats();
@@ -377,14 +383,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Слушатели событий
   refreshBtn.addEventListener('click', () => {
-    log('Scanning network...', 'info');
-    // Очищаем чужие устройства
-    discoveredDevices.forEach((_, ip) => {
-      const el = document.querySelector(`#device-${ip.replace(/\./g, '-')}`);
-      if (el) el.remove();
-    });
-    discoveredDevices.clear();
-    updateDeviceCount();
+    log('Сканирование сети...', 'info');
+    // Список НЕ очищаем: уже подключённые устройства не присылают повторный
+    // 'device-found', поэтому раньше после Обновить они исчезали навсегда.
+    // Пропавшие устройства уберёт таймаут в main-процессе.
     window.electronAPI.scanNetwork();
   });
 
@@ -451,6 +453,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     log(`✓ Received file: "${fileInfo.filename}" (${formatBytes(fileInfo.size)}) saved to ${fileInfo.path}`, 'success');
     filesTransferred++;
     updateStats();
+  });
+
+  window.electronAPI.onDiscoveryError((event, data) => {
+    log(`✗ ${data.message}`, 'error');
   });
 
   window.electronAPI.onChatMessageReceived((event, data) => {
