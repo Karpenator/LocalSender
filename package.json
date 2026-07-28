@@ -1,0 +1,19 @@
+{
+  "name": "network-file-transfer",
+  "version": "1.0.0",
+  "description": "Network File Transfer with DnD",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "socket.io": "^4.7.2",
+    "socket.io-client": "^4.7.2"
+  },
+  "devDependencies": {
+    "electron": "^43.2.0",
+    "electron-builder": "^26.15.3"
+  }
+}
