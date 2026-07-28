@@ -1,6 +1,15 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  // В Electron 32+ свойство File.path удалено, поэтому Drag & Drop
+  // возвращал undefined. Путь теперь берём через webUtils.getPathForFile().
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch (e) {
+      return file && file.path ? file.path : null;
+    }
+  },
   sendFile: (targetIP, filePath) => ipcRenderer.invoke('send-file', targetIP, filePath),
   selectFilesOrFolders: () => ipcRenderer.invoke('select-files-or-folders'),
   sendChat: (targetIP, text) => ipcRenderer.invoke('send-chat', targetIP, text),
@@ -11,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onFileSendProgress: (callback) => ipcRenderer.on('file-send-progress', callback),
   onFileReceiveProgress: (callback) => ipcRenderer.on('file-receive-progress', callback),
   onChatMessageReceived: (callback) => ipcRenderer.on('chat-message-received', callback),
+  onDiscoveryError: (callback) => ipcRenderer.on('discovery-error', callback),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
   selectAvatar: () => ipcRenderer.invoke('select-avatar'),

@@ -14,11 +14,27 @@ app.commandLine.appendSwitch('disable-software-rasterizer');
 app.commandLine.appendSwitch('disable-gpu-sandbox');
 app.disableHardwareAcceleration();
 
+// ---- Сетевые константы ----
+const FILE_PORT = 5000;      // TCP: приём файлов
+const DISCOVERY_PORT = 5001; // UDP: обнаружение устройств
+const SIGNAL_PORT = 5002;    // Socket.IO: статусы, пинг, чат
+
+const ANNOUNCE_INTERVAL = 5000; // как часто объявляем о себе в сеть
+const PEER_TIMEOUT = 20000;     // через сколько считаем устройство пропавшим
+
+// Уникальный ID запуска — чтобы надёжно отличать свои же пакеты от чужих
+// (сравнение по IP не работает, если у машины несколько интерфейсов).
+const INSTANCE_ID = `${os.hostname()}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
 let mainWindow;
 let serverSocket;
 let ioServer;
 let settings = {};
 let peerSockets = new Map(); // ip -> socket client
+let peerLastSeen = new Map(); // ip -> timestamp последнего hello
+let discoverySocket = null;
+let announceTimer = null;
+let reaperTimer = null;
 let filesTransferredCount = 0;
 let totalBytesSent = 0;
 
@@ -88,8 +104,38 @@ function startFileServer() {
             headerReceived = true;
 
             const savePath = settings.savePath || app.getPath('downloads');
-            filePath = path.join(savePath, filename);
+
+            // Папка может не существовать (например, диск отключён или путь удалён) —
+            // без этой проверки ошибка потока роняла всё приложение.
+            try {
+              fs.mkdirSync(savePath, { recursive: true });
+            } catch (e) {}
+
+            // Защита от path traversal: имя файла приходит по сети,
+            // поэтому берём только базовое имя, без каталогов вида ../../
+            const safeName = path.basename(filename).replace(/[\\/]/g, '_') || 'file';
+            filename = safeName;
+            filePath = path.join(savePath, safeName);
+
+            // Не перезаписываем существующий файл — добавляем (1), (2)...
+            if (fs.existsSync(filePath)) {
+              const ext = path.extname(safeName);
+              const base = path.basename(safeName, ext);
+              let n = 1;
+              while (fs.existsSync(path.join(savePath, `${base} (${n})${ext}`))) n++;
+              filePath = path.join(savePath, `${base} (${n})${ext}`);
+            }
+
             writeStream = fs.createWriteStream(filePath);
+            writeStream.on('error', (err) => {
+              console.error('Write stream error:', err.message);
+              if (mainWindow && mainWindow.webContents) {
+                mainWindow.webContents.send('discovery-error', {
+                  message: `Не удалось сохранить "${filename}": ${err.message}`
+                });
+              }
+              try { client.destroy(); } catch (e) {}
+            });
 
             if (buffer.length > 0) {
               receivedSize += buffer.length;
@@ -162,8 +208,20 @@ function startFileServer() {
     });
   });
 
-  serverSocket.listen(5000, () => {
-    console.log('File server listening on port 5000');
+  serverSocket.on('error', (err) => {
+    console.error('File server error:', err.message);
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.webContents.send('discovery-error', {
+        message: err.code === 'EADDRINUSE'
+          ? `TCP-порт ${FILE_PORT} занят. Приём файлов не работает.`
+          : `Ошибка файлового сервера: ${err.message}`
+      });
+    }
+  });
+
+  // 0.0.0.0 — слушаем на всех интерфейсах, иначе приём с других машин не работает
+  serverSocket.listen(FILE_PORT, '0.0.0.0', () => {
+    console.log(`File server listening on port ${FILE_PORT}`);
   });
 }
 
@@ -196,24 +254,53 @@ function startSocketIOServer() {
     });
   });
 
-  server.listen(5002, () => {
-    console.log('Socket.IO server listening on port 5002');
+  server.on('error', (err) => {
+    console.error('Socket.IO server error:', err.message);
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.webContents.send('discovery-error', {
+        message: err.code === 'EADDRINUSE'
+          ? `Порт ${SIGNAL_PORT} занят. Обнаружение и чат не работают.`
+          : `Ошибка сигнального сервера: ${err.message}`
+      });
+    }
+  });
+
+  server.listen(SIGNAL_PORT, '0.0.0.0', () => {
+    console.log(`Socket.IO server listening on port ${SIGNAL_PORT}`);
   });
 }
 
 // Подключение к обнаруженному устройству по Socket.IO
 function connectToPeer(ip, name) {
-  if (ip === getLocalIP() || peerSockets.has(ip)) return;
+  if (isOwnAddress(ip) || peerSockets.has(ip)) return;
 
-  const socket = io(`http://${ip}:5002`, {
+  // Резервируем место сразу, чтобы параллельные hello-пакеты
+  // не создали несколько сокетов к одному и тому же устройству.
+  peerSockets.set(ip, null);
+
+  const socket = io(`http://${ip}:${SIGNAL_PORT}`, {
     reconnection: true,
-    reconnectionAttempts: 5,
+    reconnectionAttempts: Infinity,
     reconnectionDelay: 2000,
-    timeout: 5000
+    reconnectionDelayMax: 10000,
+    timeout: 5000,
+    transports: ['websocket', 'polling']
   });
+
+  // Пинг-таймер держим снаружи обработчика connect, иначе при каждом
+  // переподключении создавался бы новый setInterval и дублировались слушатели.
+  let pingInterval = null;
+
+  const stopPing = () => {
+    if (pingInterval) {
+      clearInterval(pingInterval);
+      pingInterval = null;
+    }
+  };
 
   socket.on('connect', () => {
     peerSockets.set(ip, socket);
+    peerLastSeen.set(ip, Date.now());
 
     socket.emit('get-status', (status) => {
       if (mainWindow && mainWindow.webContents) {
@@ -224,79 +311,197 @@ function connectToPeer(ip, name) {
       }
     });
 
-    // Периодический пинг
-    const pingInterval = setInterval(() => {
+    stopPing();
+    pingInterval = setInterval(() => {
       const start = Date.now();
       socket.emit('ping-check', start, (origTime) => {
         const rtt = Date.now() - origTime;
+        peerLastSeen.set(ip, Date.now());
         if (mainWindow && mainWindow.webContents) {
           mainWindow.webContents.send('device-ping', { ip, ping: rtt });
         }
       });
     }, 4000);
+  });
 
-    socket.on('disconnect', () => {
-      clearInterval(pingInterval);
-      peerSockets.delete(ip);
-      if (mainWindow && mainWindow.webContents) {
-        mainWindow.webContents.send('device-lost', { ip });
-      }
-    });
+  socket.on('disconnect', () => {
+    stopPing();
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.webContents.send('device-lost', { ip });
+    }
   });
 
   socket.on('connect_error', () => {
-    // Тихо игнорируем ошибки подключения во время сканирования
+    // Тихо игнорируем ошибки подключения во время сканирования:
+    // мы «стучимся» по всей подсети, и большинство адресов ожидаемо не отвечают.
   });
 }
 
-// Функция сканирования сети (UDP Broadcast + Socket.IO)
-function scanNetwork() {
-  const networkParts = getLocalIP().split('.').slice(0, 3).join('.');
-  const broadcast = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+// Постоянный UDP-сокет обнаружения: СЛУШАЕТ порт 5001 и отвечает на чужие "hello".
+// Без этого слушателя пакеты обнаружения уходили в никуда и устройства не находили друг друга.
+function startDiscoveryServer() {
+  discoverySocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 
-  broadcast.bind(() => {
-    try {
-      broadcast.setBroadcast(true);
-    } catch (e) {}
+  discoverySocket.on('error', (err) => {
+    console.error('Discovery socket error:', err.message);
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.webContents.send('discovery-error', {
+        message: err.code === 'EADDRINUSE'
+          ? `UDP-порт ${DISCOVERY_PORT} уже занят другой программой. Обнаружение устройств не работает.`
+          : `Ошибка обнаружения: ${err.message}`
+      });
+    }
+    try { discoverySocket.close(); } catch (e) {}
+    discoverySocket = null;
   });
 
-  const message = Buffer.from(JSON.stringify({
-    type: 'hello',
+  discoverySocket.on('message', (msg, rinfo) => {
+    let data;
+    try {
+      data = JSON.parse(msg.toString());
+    } catch (e) {
+      return; // чужой/битый трафик на этом порту — игнорируем
+    }
+
+    if (!data || (data.type !== 'hello' && data.type !== 'hello-reply')) return;
+    // Не реагируем на собственные пакеты (в т.ч. пришедшие с другого интерфейса)
+    if (data.instanceId && data.instanceId === INSTANCE_ID) return;
+
+    // Доверяем реальному адресу отправителя, а не полю ip внутри пакета:
+    // за NAT/VPN/несколькими интерфейсами объявленный ip часто оказывается неверным.
+    const peerIP = rinfo.address;
+    if (isOwnAddress(peerIP)) return;
+
+    const peerName = data.name || `Device-${peerIP.split('.').pop()}`;
+    peerLastSeen.set(peerIP, Date.now());
+    connectToPeer(peerIP, peerName);
+
+    // На "hello" отвечаем напрямую — так вторая сторона узнает о нас мгновенно,
+    // даже если её широковещательные пакеты блокируются.
+    if (data.type === 'hello') {
+      sendDiscoveryPacket('hello-reply', peerIP, DISCOVERY_PORT);
+    }
+  });
+
+  discoverySocket.bind(DISCOVERY_PORT, () => {
+    try {
+      discoverySocket.setBroadcast(true);
+    } catch (e) {}
+    console.log(`Discovery server listening on UDP port ${DISCOVERY_PORT}`);
+    scanNetwork();
+  });
+}
+
+function buildDiscoveryPayload(type) {
+  return Buffer.from(JSON.stringify({
+    type,
+    instanceId: INSTANCE_ID,
     ip: getLocalIP(),
     name: settings.localName || os.hostname()
   }));
+}
 
-  for (let i = 1; i <= 254; i++) {
-    const target = `${networkParts}.${i}`;
-    if (target !== getLocalIP()) {
-      broadcast.send(message, 0, message.length, 5001, target, (err) => {});
+function sendDiscoveryPacket(type, address, port) {
+  if (!discoverySocket) return;
+  const payload = buildDiscoveryPayload(type);
+  try {
+    discoverySocket.send(payload, 0, payload.length, port, address, () => {});
+  } catch (e) {}
+}
+
+// Все локальные IPv4-адреса машины (может быть несколько интерфейсов)
+function getLocalAddresses() {
+  const result = [];
+  for (const iface of Object.values(os.networkInterfaces())) {
+    if (!iface) continue;
+    for (const alias of iface) {
+      if (alias.family === 'IPv4' && !alias.internal) {
+        result.push(alias);
+      }
     }
   }
+  return result;
+}
 
-  setTimeout(() => {
-    try { broadcast.close(); } catch (e) {}
-  }, 2500);
+function isOwnAddress(ip) {
+  return getLocalAddresses().some((a) => a.address === ip);
+}
 
-  broadcast.on('message', (msg, rinfo) => {
-    try {
-      const data = JSON.parse(msg.toString());
-      if (data.type === 'hello' && data.ip !== getLocalIP()) {
-        connectToPeer(data.ip, data.name || `Device-${rinfo.address.split('.').pop()}`);
+// Вычисляем широковещательный адрес подсети из IP и маски.
+// Работает для любых масок (/24, /16, /22 ...), а не только 192.168.x.x
+function getBroadcastAddresses() {
+  const addresses = [];
+  for (const alias of getLocalAddresses()) {
+    if (!alias.netmask) continue;
+    const ipParts = alias.address.split('.').map(Number);
+    const maskParts = alias.netmask.split('.').map(Number);
+    if (ipParts.length !== 4 || maskParts.length !== 4) continue;
+    const bcast = ipParts.map((part, i) => (part | (~maskParts[i] & 255))).join('.');
+    if (!addresses.includes(bcast)) addresses.push(bcast);
+  }
+  // 255.255.255.255 как запасной вариант — помогает, когда маска нестандартная
+  if (!addresses.includes('255.255.255.255')) addresses.push('255.255.255.255');
+  return addresses;
+}
+
+// Объявление о себе: широковещательно + точечный обход подсети (на случай,
+// если роутер/точка доступа фильтрует broadcast — частая причина «не вижу второй ПК»).
+function scanNetwork() {
+  if (!discoverySocket) return;
+
+  for (const bcast of getBroadcastAddresses()) {
+    sendDiscoveryPacket('hello', bcast, DISCOVERY_PORT);
+  }
+
+  // Точечный unicast-обход /24 подсети каждого интерфейса
+  for (const alias of getLocalAddresses()) {
+    const maskParts = alias.netmask ? alias.netmask.split('.').map(Number) : null;
+    // сканируем только достаточно узкие сети, чтобы не слать тысячи пакетов
+    if (!maskParts || maskParts[0] !== 255 || maskParts[1] !== 255 || maskParts[2] !== 255) continue;
+
+    const prefix = alias.address.split('.').slice(0, 3).join('.');
+    for (let i = 1; i <= 254; i++) {
+      const target = `${prefix}.${i}`;
+      if (target === alias.address) continue;
+      sendDiscoveryPacket('hello', target, DISCOVERY_PORT);
+    }
+  }
+}
+
+// Убираем устройства, которые давно не подавали признаков жизни
+function startPeerReaper() {
+  reaperTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, lastSeen] of peerLastSeen.entries()) {
+      if (now - lastSeen > PEER_TIMEOUT) {
+        peerLastSeen.delete(ip);
+        const socket = peerSockets.get(ip);
+        if (socket) {
+          try { socket.close(); } catch (e) {}
+          peerSockets.delete(ip);
+        }
+        if (mainWindow && mainWindow.webContents) {
+          mainWindow.webContents.send('device-lost', { ip });
+        }
       }
-    } catch (e) {}
-  });
+    }
+  }, 5000);
 }
 
 function getLocalIP() {
-  const interfaces = os.networkInterfaces();
-  for (const iface of Object.values(interfaces)) {
-    for (const alias of iface) {
-      if (!alias.internal && alias.family === 'IPv4') {
-        return alias.address;
-      }
-    }
-  }
-  return '127.0.0.1';
+  const addresses = getLocalAddresses();
+  // Приоритет отдаём приватным LAN-адресам (192.168.x, 10.x, 172.16-31.x),
+  // чтобы не выбрать по ошибке адрес VPN/виртуального адаптера или APIPA (169.254.x).
+  const isPrivate = (ip) => /^192\.168\./.test(ip) || /^10\./.test(ip) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip);
+
+  const preferred = addresses.find((a) => isPrivate(a.address));
+  if (preferred) return preferred.address;
+
+  const nonLinkLocal = addresses.find((a) => !/^169\.254\./.test(a.address));
+  if (nonLinkLocal) return nonLinkLocal.address;
+
+  return addresses.length ? addresses[0].address : '127.0.0.1';
 }
 
 // IPC обработчики
@@ -335,7 +540,7 @@ ipcMain.handle('send-file', async (event, targetIP, targetPath) => {
       const client = new net.Socket();
       client.setTimeout(60000);
 
-      client.connect(5000, targetIP, () => {
+      client.connect(FILE_PORT, targetIP, () => {
         const actualFilename = path.basename(filename);
         const fileSize = fs.statSync(filePathToSend).size;
 
@@ -481,11 +686,29 @@ app.whenReady().then(() => {
   createWindow();
   startFileServer();
   startSocketIOServer();
-  scanNetwork();
+  startDiscoveryServer();
+  startPeerReaper();
+
+  // Периодически объявляем о себе: устройство, включённое позже, всё равно нас найдёт
+  // (раньше обнаружение было одноразовым при запуске).
+  announceTimer = setInterval(() => {
+    if (!discoverySocket) return;
+    for (const bcast of getBroadcastAddresses()) {
+      sendDiscoveryPacket('hello', bcast, DISCOVERY_PORT);
+    }
+  }, ANNOUNCE_INTERVAL);
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  if (announceTimer) clearInterval(announceTimer);
+  if (reaperTimer) clearInterval(reaperTimer);
+  if (discoverySocket) {
+    try { discoverySocket.close(); } catch (e) {}
+  }
 });
 
 app.on('window-all-closed', function () {
