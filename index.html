@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Local SENDER</title>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <title>LocalSender</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -20,12 +20,12 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>Local SENDER</h1>
-          <p>Быстрая передача ваших дик пиков по локальной сети</p>
+          <h1>LocalSender</h1>
+          <p>Быстрая и безопасная передача файлов по локальной сети</p>
         </div>
         <div class="status-pill">
           <span class="status-dot"></span>
-          Online
+          В сети
         </div>
       </div>
       <div class="controls">
@@ -75,7 +75,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
         </div>
         <div class="stat-label">Статус передачи</div>
-        <div class="stat-value" style="font-size: 16px; margin-top: 6px;" id="statSpeed">Ready</div>
+        <div class="stat-value" style="font-size: 16px; margin-top: 6px;" id="statSpeed">Готово</div>
       </div>
     </div>
 
@@ -108,25 +108,25 @@
 
   <!-- Settings Modal -->
   <div class="modal-overlay" id="settingsModal">
-    <div class="modal">
-      <h2>Настройки</h2>
-      <p>Настрйте ваш аватар и путь для сохранения файлов</p>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <h2 id="settingsTitle">Настройки</h2>
+      <p>Укажите имя, аватар и папку для сохранения входящих файлов</p>
       <div class="field">
-        <label>Display Name</label>
-        <input type="text" id="displayNameInput" value="Me"/>
+        <label for="displayNameInput">Отображаемое имя</label>
+        <input type="text" id="displayNameInput" value="Me" maxlength="80"/>
       </div>
       <div class="field">
-        <label>Аватар</label>
+        <label for="avatarPathInput">Аватар</label>
         <div style="display: flex; gap: 10px; align-items: center;">
-          <input type="text" id="avatarPathInput" readonly placeholder="None selected"/>
-          <button id="browseAvatarBtn" style="padding: 10px 14px;">Путь</button>
+          <input type="text" id="avatarPathInput" readonly placeholder="Не выбран"/>
+          <button id="browseAvatarBtn" style="padding: 10px 14px;">Выбрать</button>
         </div>
       </div>
       <div class="field">
-        <label>Папка загрузки</label>
+        <label for="savePathInput">Папка загрузки</label>
         <div style="display: flex; gap: 10px; align-items: center;">
           <input type="text" id="savePathInput" readonly/>
-          <button id="browseSaveBtn" style="padding: 10px 14px;">Путь</button>
+          <button id="browseSaveBtn" style="padding: 10px 14px;">Выбрать</button>
         </div>
       </div>
       <div class="modal-actions">
