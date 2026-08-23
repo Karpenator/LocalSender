@@ -16,86 +16,84 @@ let settings = {
 };
 
 let localIP = '127.0.0.1';
-const discoveredDevices = new Map(); // ip -> { name, ip, ping, ... }
-let filesTransferred = 0;
-let totalBytesSent = 0;
+let transferStatusTimer = null;
+const discoveredDevices = new Map();
+const chatHistories = new Map();
 
-// Чтение настроек
+function deviceKey(ip) {
+  return String(ip).replace(/[^a-zA-Z0-9_-]/g, '-');
+}
+
+function errorMessage(error) {
+  return error && error.message ? error.message : String(error);
+}
+
 async function loadSettings() {
   try {
     const savedSettings = await window.electronAPI.getSettings();
-    if (savedSettings) {
-      settings = { ...settings, ...savedSettings };
-    }
+    if (savedSettings) settings = { ...settings, ...savedSettings };
     if (!settings.savePath) {
       settings.savePath = await window.electronAPI.getDefaultSavePath();
     }
-  } catch (e) {
-    console.error('Could not load settings:', e);
+  } catch (error) {
+    console.error('Could not load settings:', error);
     settings.savePath = await window.electronAPI.getDefaultSavePath();
   }
 }
 
-// Форматирование байтов
 function formatBytes(bytes) {
-  if (bytes === 0 || isNaN(bytes)) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const index = Math.min(sizes.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
+  return `${parseFloat((value / Math.pow(1024, index)).toFixed(1))} ${sizes[index]}`;
 }
 
-// Форматирование скорости
-function formatSpeed(bytesPerSec) {
-  if (!bytesPerSec || isNaN(bytesPerSec)) return '0 KB/s';
-  return formatBytes(bytesPerSec) + '/s';
+function formatSpeed(bytesPerSecond) {
+  return `${formatBytes(bytesPerSecond)}/s`;
 }
 
-// Создание аватара устройства
+function avatarFileUrl(filePath) {
+  const normalized = String(filePath).replace(/\\/g, '/');
+  const prefix = normalized.startsWith('/') ? 'file://' : 'file:///';
+  return encodeURI(`${prefix}${normalized}`).replace(/#/g, '%23').replace(/\?/g, '%3F');
+}
+
 function createAvatar(ip, name, isLocal = false) {
+  const safeIP = String(ip);
+  const safeName = String(name || 'Unknown device').slice(0, 80);
+  const key = deviceKey(safeIP);
   const avatar = document.createElement('div');
-  avatar.className = `avatar ${isLocal ? 'avatar-local' : ''}`;
-  avatar.dataset.ip = ip;
-  avatar.id = `device-${ip.replace(/\./g, '-')}`;
-
-  const initial = name ? name.charAt(0).toUpperCase() : '?';
-
-  let avatarContent = '';
-  if (isLocal && settings.avatarPath) {
-    avatarContent = `<img src="file://${settings.avatarPath}" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover;" />`;
-  } else {
-    avatarContent = initial;
-  }
+  avatar.className = `avatar${isLocal ? ' avatar-local' : ''}`;
+  avatar.dataset.ip = safeIP;
+  avatar.id = `device-${key}`;
 
   avatar.innerHTML = `
-    ${isLocal ? '<div class="avatar-badge">You</div>' : ''}
+    ${isLocal ? '<div class="avatar-badge">Вы</div>' : ''}
     <div class="avatar-circle">
-      ${avatarContent}
+      <span class="avatar-initial"></span>
       <div class="avatar-online-dot"></div>
     </div>
-    <div class="avatar-name">${name}</div>
-    <div class="avatar-ip">${ip}</div>
-    <div class="avatar-ping" id="ping-${ip.replace(/\./g, '-')}">${isLocal ? 'Local' : 'Connecting...'}</div>
-    
+    <div class="avatar-name"></div>
+    <div class="avatar-ip"></div>
+    <div class="avatar-ping" id="ping-${key}"></div>
     ${!isLocal ? `
       <div class="avatar-actions">
-        <button class="send-btn primary" title="Send files or folders">Send</button>
-        <button class="chat-btn" title="Chat">Chat</button>
+        <button class="send-btn primary" title="Отправить файлы или папки">Отправить</button>
+        <button class="chat-btn" title="Открыть чат">Чат</button>
       </div>
     ` : ''}
-
-    <div class="card-progress-container" id="progress-${ip.replace(/\./g, '-')}">
+    <div class="card-progress-container" id="progress-${key}">
       <div class="card-progress-bar">
-        <div class="card-progress-fill" id="progress-fill-${ip.replace(/\./g, '-')}"></div>
+        <div class="card-progress-fill" id="progress-fill-${key}"></div>
       </div>
       <div class="card-progress-info">
-        <span id="progress-text-${ip.replace(/\./g, '-')}">0%</span>
-        <span id="speed-text-${ip.replace(/\./g, '-')}">0 MB/s</span>
+        <span id="progress-text-${key}">0%</span>
+        <span id="speed-text-${key}">0 B/s</span>
       </div>
     </div>
-
     <div class="drop-indicator">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
         <polyline points="17 8 12 3 7 8"/>
         <line x1="12" y1="3" x2="12" y2="15"/>
@@ -103,25 +101,53 @@ function createAvatar(ip, name, isLocal = false) {
     </div>
   `;
 
-  if (!isLocal) {
-    const sendBtn = avatar.querySelector('.send-btn');
-    sendBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      await selectAndSendFiles(ip);
-    });
+  avatar.querySelector('.avatar-name').textContent = safeName;
+  avatar.querySelector('.avatar-ip').textContent = safeIP;
+  avatar.querySelector('.avatar-ping').textContent = isLocal ? 'Локальное устройство' : 'Подключение…';
 
-    const chatBtn = avatar.querySelector('.chat-btn');
-    chatBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openChatModal(ip, name);
+  const initial = avatar.querySelector('.avatar-initial');
+  initial.textContent = safeName.charAt(0).toUpperCase() || '?';
+  if (isLocal && settings.avatarPath) {
+    const image = document.createElement('img');
+    image.className = 'avatar-image';
+    image.alt = '';
+    image.src = avatarFileUrl(settings.avatarPath);
+    initial.replaceWith(image);
+  }
+
+  if (!isLocal) {
+    avatar.querySelector('.send-btn').addEventListener('click', async (event) => {
+      event.stopPropagation();
+      await selectAndSendFiles(safeIP);
+    });
+    avatar.querySelector('.chat-btn').addEventListener('click', (event) => {
+      event.stopPropagation();
+      const currentName = discoveredDevices.get(safeIP)?.name || safeName;
+      openChatModal(safeIP, currentName);
     });
   }
 
-  setupDragDrop(avatar, ip, isLocal);
+  setupDragDrop(avatar, safeIP, isLocal);
   return avatar;
 }
 
-// Выбор и отправка файлов/папок
+async function refreshStats() {
+  try {
+    const stats = await window.electronAPI.getStats();
+    statFilesEl.textContent = String(stats.filesSent || 0);
+    statTotalSentEl.textContent = formatBytes(stats.totalBytesSent || 0);
+  } catch (error) {
+    console.error('Could not load transfer stats:', error);
+  }
+}
+
+async function sendPath(targetIP, filePath, displayName) {
+  log(`Отправка «${displayName}» на ${targetIP}…`, 'info');
+  const result = await window.electronAPI.sendFile(targetIP, filePath);
+  log(`Файл «${result.filename || displayName}» успешно отправлен на ${targetIP}`, 'success');
+  await refreshStats();
+}
+
 async function selectAndSendFiles(targetIP) {
   try {
     const filePaths = await window.electronAPI.selectFilesOrFolders();
@@ -129,342 +155,335 @@ async function selectAndSendFiles(targetIP) {
 
     for (const filePath of filePaths) {
       const fileName = filePath.split(/[\\/]/).pop();
-      log(`Sending "${fileName}" to ${targetIP}...`, 'info');
-      await window.electronAPI.sendFile(targetIP, filePath);
-      log(`✓ Successfully sent "${fileName}" to ${targetIP}`, 'success');
-      filesTransferred++;
-      updateStats();
+      await sendPath(targetIP, filePath, fileName);
     }
   } catch (error) {
-    log(`✗ Error sending file: ${error}`, 'error');
+    log(`Ошибка отправки: ${errorMessage(error)}`, 'error');
   }
 }
 
-// Настройка Drag & Drop
 function setupDragDrop(element, ip, isLocal) {
-  element.addEventListener('dragover', (e) => {
-    e.preventDefault();
+  const indicator = element.querySelector('.drop-indicator');
+
+  element.addEventListener('dragover', (event) => {
+    event.preventDefault();
     element.classList.add('avatar-drag-over');
-    element.querySelector('.drop-indicator').classList.add('active');
+    indicator.classList.add('active');
   });
 
-  element.addEventListener('dragleave', () => {
+  element.addEventListener('dragleave', (event) => {
+    if (event.relatedTarget && element.contains(event.relatedTarget)) return;
     element.classList.remove('avatar-drag-over');
-    element.querySelector('.drop-indicator').classList.remove('active');
+    indicator.classList.remove('active');
   });
 
-  element.addEventListener('drop', async (e) => {
-    e.preventDefault();
+  element.addEventListener('drop', async (event) => {
+    event.preventDefault();
     element.classList.remove('avatar-drag-over');
-    element.querySelector('.drop-indicator').classList.remove('active');
+    indicator.classList.remove('active');
 
     const targetIP = isLocal ? '127.0.0.1' : ip;
-    const files = Array.from(e.dataTransfer.files);
-    for (const file of files) {
+    for (const file of Array.from(event.dataTransfer.files)) {
       try {
-        // file.path больше не существует в современных версиях Electron
         const filePath = window.electronAPI.getPathForFile(file);
         if (!filePath) {
-          log(`✗ Не удалось определить путь к "${file.name}"`, 'error');
+          log(`Не удалось определить путь к «${file.name}»`, 'error');
           continue;
         }
-        log(`Sending "${file.name}" to ${isLocal ? 'yourself' : ip}...`, 'info');
-        await window.electronAPI.sendFile(targetIP, filePath);
-        log(`✓ Successfully sent "${file.name}"`, 'success');
-        filesTransferred++;
-        updateStats();
+        await sendPath(targetIP, filePath, file.name);
       } catch (error) {
-        log(`✗ Error sending ${file.name}: ${error}`, 'error');
+        log(`Ошибка отправки «${file.name}»: ${errorMessage(error)}`, 'error');
       }
     }
   });
 }
 
-// Добавление устройства в список
 function addDevice(ip, name) {
-  if (ip === localIP) return;
+  const safeIP = String(ip || '');
+  const safeName = String(name || `Device-${safeIP.split('.').pop()}`).slice(0, 80);
+  if (!safeIP || safeIP === localIP) return;
 
-  if (discoveredDevices.has(ip)) {
-    // Обновляем имя если изменилось
-    const dev = discoveredDevices.get(ip);
-    if (dev.name !== name) {
-      dev.name = name;
-      const nameEl = document.querySelector(`#device-${ip.replace(/\./g, '-')} .avatar-name`);
-      if (nameEl) nameEl.textContent = name;
+  if (discoveredDevices.has(safeIP)) {
+    const device = discoveredDevices.get(safeIP);
+    if (device.name !== safeName) {
+      device.name = safeName;
+      const nameElement = document.querySelector(`#device-${deviceKey(safeIP)} .avatar-name`);
+      if (nameElement) nameElement.textContent = safeName;
     }
     return;
   }
 
-  discoveredDevices.set(ip, { ip, name });
-  
-  // Удаляем empty state если есть
-  const emptyState = usersContainer.querySelector('.empty-state');
-  if (emptyState) emptyState.remove();
-
-  const avatar = createAvatar(ip, name, false);
-  usersContainer.appendChild(avatar);
-
+  discoveredDevices.set(safeIP, { ip: safeIP, name: safeName });
+  usersContainer.querySelector('.empty-state')?.remove();
+  usersContainer.appendChild(createAvatar(safeIP, safeName));
   updateDeviceCount();
-  log(`Device connected: ${name} (${ip})`, 'info');
+  log(`Подключено устройство: ${safeName} (${safeIP})`, 'info');
 }
 
-// Удаление устройства
 function removeDevice(ip) {
-  if (discoveredDevices.has(ip)) {
-    discoveredDevices.delete(ip);
-    const el = document.querySelector(`#device-${ip.replace(/\./g, '-')}`);
-    if (el) el.remove();
-    updateDeviceCount();
-    log(`Device disconnected: ${ip}`, 'info');
+  const safeIP = String(ip || '');
+  if (!discoveredDevices.has(safeIP)) return;
 
-    if (discoveredDevices.size === 0) {
-      renderEmptyState();
-    }
-  }
+  discoveredDevices.delete(safeIP);
+  document.getElementById(`device-${deviceKey(safeIP)}`)?.remove();
+  updateDeviceCount();
+  log(`Устройство отключено: ${safeIP}`, 'info');
+  renderEmptyState();
 }
 
 function updateDeviceCount() {
   const count = discoveredDevices.size;
-  deviceCountEl.textContent = count;
-  statDevicesEl.textContent = count + 1; // +1 включая себя
+  deviceCountEl.textContent = String(count);
+  statDevicesEl.textContent = String(count + 1);
 }
 
 function renderEmptyState() {
-  if (discoveredDevices.size === 0 && !usersContainer.querySelector('.avatar-local')) {
-    // Локальное устройство всегда есть, но если никого кроме нет:
-    const empty = document.createElement('div');
-    empty.className = 'empty-state';
-    empty.innerHTML = 'No other devices found on your network yet. Click Refresh to scan.';
-    usersContainer.appendChild(empty);
-  }
+  if (discoveredDevices.size > 0 || usersContainer.querySelector('.empty-state')) return;
+  const empty = document.createElement('div');
+  empty.className = 'empty-state';
+  empty.textContent = 'Другие устройства пока не найдены. Нажмите «Обновить», чтобы повторить поиск.';
+  usersContainer.appendChild(empty);
 }
 
-// Обновление пинга
 function updateDevicePing(ip, ping) {
-  const pingEl = document.getElementById(`ping-${ip.replace(/\./g, '-')}`);
-  if (pingEl) {
-    pingEl.textContent = `${ping} ms`;
-  }
+  const pingElement = document.getElementById(`ping-${deviceKey(ip)}`);
+  if (pingElement) pingElement.textContent = `${Math.round(ping)} мс`;
 }
 
-// Логирование
 function log(message, type = 'info') {
-  const timestamp = new Date().toLocaleTimeString();
   const entry = document.createElement('div');
   entry.className = `log-entry log-${type}`;
-  entry.innerHTML = `
-    <span class="log-time">[${timestamp}]</span>
-    <span class="log-level"></span>
-    <span class="log-message">${message}</span>
-  `;
+
+  const time = document.createElement('span');
+  time.className = 'log-time';
+  time.textContent = `[${new Date().toLocaleTimeString()}]`;
+  const level = document.createElement('span');
+  level.className = 'log-level';
+  const text = document.createElement('span');
+  text.className = 'log-message';
+  text.textContent = String(message);
+
+  entry.append(time, level, text);
   logElement.appendChild(entry);
   logElement.scrollTop = logElement.scrollHeight;
 }
 
-// Обновление прогресс-бара на карточке
+function updateTransferStatus(label, progress, speed) {
+  if (transferStatusTimer) clearTimeout(transferStatusTimer);
+  statSpeedEl.textContent = `${label}: ${progress}% · ${formatSpeed(speed)}`;
+  if (progress >= 100) {
+    transferStatusTimer = setTimeout(() => {
+      statSpeedEl.textContent = 'Готово';
+    }, 2000);
+  }
+}
+
 function updateCardProgress(ip, progress, speed, isSending) {
-  const cardId = ip.replace(/\./g, '-');
-  const container = document.getElementById(`progress-${cardId}`);
-  const fill = document.getElementById(`progress-fill-${cardId}`);
-  const text = document.getElementById(`progress-text-${cardId}`);
-  const speedText = document.getElementById(`speed-text-${cardId}`);
+  const key = deviceKey(ip);
+  const container = document.getElementById(`progress-${key}`);
+  const fill = document.getElementById(`progress-fill-${key}`);
+  const text = document.getElementById(`progress-text-${key}`);
+  const speedText = document.getElementById(`speed-text-${key}`);
+  const safeProgress = Math.max(0, Math.min(100, Number(progress) || 0));
 
-  if (container && fill && text && speedText) {
-    container.classList.add('active');
-    fill.style.width = `${progress}%`;
-    text.textContent = `${progress}%`;
-    speedText.textContent = formatSpeed(speed);
+  updateTransferStatus(isSending ? 'Отправка' : 'Получение', safeProgress, speed);
+  if (!container || !fill || !text || !speedText) return;
 
-    if (progress >= 100) {
-      setTimeout(() => {
-        container.classList.remove('active');
-        fill.style.width = '0%';
-      }, 2000);
-    }
+  container.classList.add('active');
+  fill.style.width = `${safeProgress}%`;
+  text.textContent = `${safeProgress}%`;
+  speedText.textContent = formatSpeed(speed);
+
+  if (safeProgress >= 100) {
+    setTimeout(() => {
+      container.classList.remove('active');
+      fill.style.width = '0%';
+    }, 2000);
   }
 }
 
-// Обновление статистики
-function updateStats() {
-  statFilesEl.textContent = filesTransferred;
-}
-
-// Модальное окно настроек
 function openSettings() {
-  const modal = document.getElementById('settingsModal');
-  document.getElementById('displayNameInput').value = settings.localName;
+  document.getElementById('displayNameInput').value = settings.localName || 'Me';
   document.getElementById('avatarPathInput').value = settings.avatarPath || '';
-  document.getElementById('savePathInput').value = settings.savePath;
-  modal.classList.add('active');
+  document.getElementById('savePathInput').value = settings.savePath || '';
+  document.getElementById('settingsModal').classList.add('active');
 }
 
-// Модальное окно чата
-function openChatModal(targetIP, targetName) {
+function ensureChatModal() {
   let chatModal = document.getElementById('chatModal');
-  if (!chatModal) {
-    chatModal = document.createElement('div');
-    chatModal.id = 'chatModal';
-    chatModal.className = 'modal-overlay';
-    chatModal.innerHTML = `
-      <div class="modal">
-        <h2 id="chatModalTitle">Chat</h2>
-        <p>Send instant message</p>
-        <div class="chat-messages" id="chatMessagesContainer"></div>
-        <div class="field" style="margin-bottom: 0;">
-          <input type="text" id="chatInputText" placeholder="Type a message..." />
-        </div>
-        <div class="modal-actions">
-          <button id="closeChatBtn">Close</button>
-          <button class="primary" id="sendChatBtn">Send</button>
-        </div>
+  if (chatModal) return chatModal;
+
+  chatModal = document.createElement('div');
+  chatModal.id = 'chatModal';
+  chatModal.className = 'modal-overlay';
+  chatModal.innerHTML = `
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="chatModalTitle">
+      <h2 id="chatModalTitle">Чат</h2>
+      <p>Сообщения передаются напрямую по локальной сети</p>
+      <div class="chat-messages" id="chatMessagesContainer"></div>
+      <div class="field chat-input-field">
+        <input type="text" id="chatInputText" maxlength="4000" placeholder="Введите сообщение…" />
       </div>
-    `;
-    document.body.appendChild(chatModal);
+      <div class="modal-actions">
+        <button id="closeChatBtn">Закрыть</button>
+        <button class="primary" id="sendChatBtn">Отправить</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(chatModal);
 
-    document.getElementById('closeChatBtn').addEventListener('click', () => {
-      chatModal.classList.remove('active');
-    });
+  document.getElementById('closeChatBtn').addEventListener('click', () => {
+    chatModal.classList.remove('active');
+  });
 
-    const sendMsg = async () => {
-      const input = document.getElementById('chatInputText');
-      const text = input.value.trim();
-      if (!text || !chatModal.targetIP) return;
+  const sendMessage = async () => {
+    const input = document.getElementById('chatInputText');
+    const text = input.value.trim();
+    if (!text || !chatModal.targetIP) return;
 
-      try {
-        await window.electronAPI.sendChat(chatModal.targetIP, text);
-        appendChatMessage(settings.localName, text, true);
-        input.value = '';
-      } catch (err) {
-        log(`Failed to send chat: ${err}`, 'error');
-      }
-    };
+    try {
+      await window.electronAPI.sendChat(chatModal.targetIP, text);
+      addChatMessage(chatModal.targetIP, settings.localName || 'Me', text, true);
+      input.value = '';
+    } catch (error) {
+      log(`Не удалось отправить сообщение: ${errorMessage(error)}`, 'error');
+    }
+  };
 
-    document.getElementById('sendChatBtn').addEventListener('click', sendMsg);
-    document.getElementById('chatInputText').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') sendMsg();
-    });
-  }
-
-  chatModal.targetIP = targetIP;
-  document.getElementById('chatModalTitle').textContent = `Chat with ${targetName} (${targetIP})`;
-  document.getElementById('chatMessagesContainer').innerHTML = '';
-  chatModal.classList.add('active');
+  document.getElementById('sendChatBtn').addEventListener('click', sendMessage);
+  document.getElementById('chatInputText').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') sendMessage();
+  });
+  return chatModal;
 }
 
-function appendChatMessage(sender, text, isOutgoing) {
+function renderChatMessage(sender, text, isOutgoing) {
   const container = document.getElementById('chatMessagesContainer');
   if (!container) return;
 
-  const msgDiv = document.createElement('div');
-  msgDiv.className = `chat-msg ${isOutgoing ? 'outgoing' : 'incoming'}`;
-  msgDiv.innerHTML = `
-    <div class="chat-sender">${sender}</div>
-    <div>${escapeHtml(text)}</div>
-  `;
-  container.appendChild(msgDiv);
+  const message = document.createElement('div');
+  message.className = `chat-msg ${isOutgoing ? 'outgoing' : 'incoming'}`;
+  const senderElement = document.createElement('div');
+  senderElement.className = 'chat-sender';
+  senderElement.textContent = String(sender);
+  const textElement = document.createElement('div');
+  textElement.textContent = String(text);
+  message.append(senderElement, textElement);
+  container.appendChild(message);
   container.scrollTop = container.scrollHeight;
 }
 
-function escapeHtml(str) {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function addChatMessage(targetIP, sender, text, isOutgoing) {
+  const history = chatHistories.get(targetIP) || [];
+  history.push({ sender, text, isOutgoing });
+  if (history.length > 200) history.shift();
+  chatHistories.set(targetIP, history);
+
+  const modal = document.getElementById('chatModal');
+  if (modal?.classList.contains('active') && modal.targetIP === targetIP) {
+    renderChatMessage(sender, text, isOutgoing);
+  }
 }
 
-// Инициализация интерфейса
+function openChatModal(targetIP, targetName) {
+  const chatModal = ensureChatModal();
+  chatModal.targetIP = targetIP;
+  document.getElementById('chatModalTitle').textContent = `Чат с ${targetName} (${targetIP})`;
+
+  const container = document.getElementById('chatMessagesContainer');
+  container.replaceChildren();
+  for (const message of chatHistories.get(targetIP) || []) {
+    renderChatMessage(message.sender, message.text, message.isOutgoing);
+  }
+
+  chatModal.classList.add('active');
+  document.getElementById('chatInputText').focus();
+}
+
+function registerIpcListeners() {
+  window.electronAPI.onDeviceFound((device) => addDevice(device.ip, device.name));
+  window.electronAPI.onDeviceLost((data) => removeDevice(data.ip));
+  window.electronAPI.onDevicePing((data) => updateDevicePing(data.ip, data.ping));
+  window.electronAPI.onFileSendProgress((data) => {
+    updateCardProgress(data.targetIP, data.progress, data.speed, true);
+  });
+  window.electronAPI.onFileReceiveProgress((data) => {
+    updateCardProgress(localIP, data.progress, data.speed, false);
+  });
+  window.electronAPI.onFileReceived((fileInfo) => {
+    log(`Получен файл «${fileInfo.filename}» (${formatBytes(fileInfo.size)}), сохранён в ${fileInfo.path}`, 'success');
+  });
+  window.electronAPI.onFileReceiveError((data) => {
+    log(`Ошибка получения${data.filename ? ` «${data.filename}»` : ''}: ${data.message}`, 'error');
+  });
+  window.electronAPI.onDiscoveryError((data) => log(data.message, 'error'));
+  window.electronAPI.onChatMessageReceived((data) => {
+    const sourceIP = data.sourceIP;
+    const knownName = discoveredDevices.get(sourceIP)?.name || data.senderName || sourceIP;
+    addChatMessage(sourceIP, knownName, data.text, false);
+    log(`Сообщение от ${knownName} (${sourceIP}): ${data.text}`, 'info');
+  });
+}
+
+registerIpcListeners();
+
 document.addEventListener('DOMContentLoaded', async () => {
   await loadSettings();
   localIP = await window.electronAPI.getLocalIP();
 
-  // Добавление локального аватара
-  const localAvatar = createAvatar(localIP, settings.localName, true);
-  usersContainer.appendChild(localAvatar);
+  document.querySelector('.avatar-local')?.remove();
+  usersContainer.prepend(createAvatar(localIP, settings.localName, true));
+  updateDeviceCount();
+  renderEmptyState();
+  await refreshStats();
 
-  // Сканирование сети
-  window.electronAPI.scanNetwork();
+  window.electronAPI.scanNetwork().catch((error) => {
+    log(`Не удалось запустить поиск: ${errorMessage(error)}`, 'error');
+  });
 
-  // Слушатели событий
   refreshBtn.addEventListener('click', () => {
-    log('Сканирование сети...', 'info');
-    // Список НЕ очищаем: уже подключённые устройства не присылают повторный
-    // 'device-found', поэтому раньше после Обновить они исчезали навсегда.
-    // Пропавшие устройства уберёт таймаут в main-процессе.
-    window.electronAPI.scanNetwork();
+    log('Сканирование локальной сети…', 'info');
+    window.electronAPI.scanNetwork().catch((error) => {
+      log(`Ошибка сканирования: ${errorMessage(error)}`, 'error');
+    });
   });
 
   settingsBtn.addEventListener('click', openSettings);
-  clearLogBtn.addEventListener('click', () => { logElement.innerHTML = ''; });
+  clearLogBtn.addEventListener('click', () => logElement.replaceChildren());
 
-  // Настройки модал кнокпи
   const settingsModal = document.getElementById('settingsModal');
   document.getElementById('cancelSettings').addEventListener('click', () => {
     settingsModal.classList.remove('active');
   });
 
-  document.getElementById('browseAvatarBtn')?.addEventListener('click', async () => {
-    const res = await window.electronAPI.selectAvatar();
-    if (res) document.getElementById('avatarPathInput').value = res;
+  document.getElementById('browseAvatarBtn').addEventListener('click', async () => {
+    const selectedPath = await window.electronAPI.selectAvatar();
+    if (selectedPath) document.getElementById('avatarPathInput').value = selectedPath;
   });
 
-  document.getElementById('browseSaveBtn')?.addEventListener('click', async () => {
-    const res = await window.electronAPI.selectSavePath();
-    if (res) document.getElementById('savePathInput').value = res;
+  document.getElementById('browseSaveBtn').addEventListener('click', async () => {
+    const selectedPath = await window.electronAPI.selectSavePath();
+    if (selectedPath) document.getElementById('savePathInput').value = selectedPath;
   });
 
   document.getElementById('saveSettings').addEventListener('click', async () => {
-    settings.localName = document.getElementById('displayNameInput').value || 'Me';
-    settings.avatarPath = document.getElementById('avatarPathInput').value || null;
-    settings.savePath = document.getElementById('savePathInput').value || settings.savePath;
+    try {
+      const newSettings = {
+        localName: document.getElementById('displayNameInput').value || 'Me',
+        avatarPath: document.getElementById('avatarPathInput').value || null,
+        savePath: document.getElementById('savePathInput').value || settings.savePath
+      };
+      settings = await window.electronAPI.saveSettings(newSettings);
+      settingsModal.classList.remove('active');
 
-    await window.electronAPI.saveSettings(settings);
-    settingsModal.classList.remove('active');
-
-    // Обновляем локальный аватар
-    const localEl = document.querySelector('.avatar-local');
-    if (localEl) localEl.remove();
-    const newLocal = createAvatar(localIP, settings.localName, true);
-    usersContainer.prepend(newLocal);
-
-    log('Settings saved successfully', 'success');
+      document.querySelector('.avatar-local')?.remove();
+      usersContainer.prepend(createAvatar(localIP, settings.localName, true));
+      log('Настройки сохранены', 'success');
+    } catch (error) {
+      log(`Не удалось сохранить настройки: ${errorMessage(error)}`, 'error');
+    }
   });
 
-  // IPC события
-  window.electronAPI.onDeviceFound((event, device) => {
-    addDevice(device.ip, device.name);
-  });
-
-  window.electronAPI.onDeviceLost((event, data) => {
-    removeDevice(data.ip);
-  });
-
-  window.electronAPI.onDevicePing((event, data) => {
-    updateDevicePing(data.ip, data.ping);
-  });
-
-  window.electronAPI.onFileSendProgress((event, data) => {
-    updateCardProgress(data.targetIP, data.progress, data.speed, true);
-  });
-
-  window.electronAPI.onFileReceiveProgress((event, data) => {
-    // Для входящего прогресса можно отобразить на локальном устройстве или логировать
-    const localCardId = localIP.replace(/\./g, '-');
-    updateCardProgress(localIP, data.progress, data.speed, false);
-  });
-
-  window.electronAPI.onFileReceived((event, fileInfo) => {
-    log(`✓ Received file: "${fileInfo.filename}" (${formatBytes(fileInfo.size)}) saved to ${fileInfo.path}`, 'success');
-    filesTransferred++;
-    updateStats();
-  });
-
-  window.electronAPI.onDiscoveryError((event, data) => {
-    log(`✗ ${data.message}`, 'error');
-  });
-
-  window.electronAPI.onChatMessageReceived((event, data) => {
-    log(`💬 Chat message from ${data.senderName}: ${data.text}`, 'info');
-    openChatModal('unknown', data.senderName);
-    appendChatMessage(data.senderName, data.text, false);
-  });
-
-  log('Application started successfully', 'success');
-  log(`Listening on local IP: ${localIP}`, 'info');
+  log('Приложение успешно запущено', 'success');
+  log(`Локальный IP-адрес: ${localIP}`, 'info');
 });

@@ -28,7 +28,7 @@ html, body {
 body {
   background: var(--bg-primary);
   color: var(--text-primary);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   overflow-x: hidden;
   min-height: 100vh;
   position: relative;
@@ -194,6 +194,12 @@ button:hover {
 
 button:active {
   transform: translateY(0);
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
 }
 
 button svg {
@@ -389,6 +395,13 @@ button.primary:hover {
 
 .avatar:hover .avatar-circle {
   transform: scale(1.08);
+}
+
+.avatar-image {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .avatar-online-dot {
@@ -725,6 +738,10 @@ button.primary:hover {
 }
 
 /* Chat Modal */
+.chat-input-field {
+  margin-bottom: 0;
+}
+
 .chat-messages {
   height: 250px;
   background: rgba(0,0,0,0.2);
