@@ -125,16 +125,13 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 --decode > android/app/release.jks
-          elif [ ! -f android/app/release.jks ]; then
-            keytool -genkeypair -v \
-              -keystore android/app/release.jks \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias localsender \
-              -storepass localsender123 \
-              -keypass localsender123 \
-              -dname "CN=LocalSender, O=Karpenator, C=RU"
+            echo "Источник keystore: секрет ANDROID_KEYSTORE_BASE64"
+          elif [ -f android/app/release.jks ]; then
+            echo "Источник keystore: кеш Actions (localsender-android-keystore-v1)"
+            echo "::warning title=AndroidSigning::Секрет ANDROID_KEYSTORE_BASE64 не задан — подпись берётся из кеша Actions. Если кеш будет удалён, подпись изменится и обновления для уже установленных приложений сломаются. Рекомендуется задать секрет ANDROID_KEYSTORE_BASE64."
+          else
+            echo "::error title=AndroidSigning::Keystore отсутствует: нет секрета ANDROID_KEYSTORE_BASE64 и нет кеша. Генерировать новый ключ нельзя — подпись изменится и обновления для установленных приложений будут падать с ошибкой «Приложение не установлено, так как оно конфликтует с другим пакетом». Создайте keystore и задайте секреты ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD (инструкция в README)."
+            exit 1
           fi
 
       - name: Run Android unit tests & assemble signed APK
@@ -149,6 +146,17 @@ jobs:
             ERR_SUMMARY=$(grep -E "(^e: |FAILURE:|What went wrong:|^\* |> )" gradle-build.log | tail -n 25 | tr '\n' ' ')
             echo "::error title=GradleError::${ERR_SUMMARY}"
             exit 1
+          fi
+
+      - name: Show APK signing certificate fingerprint
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          if [ -f "$APK" ]; then
+            FP=$(keytool -printcert -jarfile "$APK" 2>/dev/null | sed -n 's/^.*SHA256: //p' | head -n1)
+            if [ -n "$FP" ]; then
+              echo "APK signing certificate SHA-256: $FP"
+              echo "::notice title=AndroidSigning::Отпечаток подписи APK: $FP — сравнивайте его между сборками, чтобы заметить смену ключа."
+            fi
           fi
 
       - name: Prepare named APK output

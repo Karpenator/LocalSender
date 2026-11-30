@@ -613,11 +613,10 @@ class MainActivity : AppCompatActivity(), LocalSenderEngine.Listener {
                         headlineTv.setTextColor(ContextCompat.getColor(this, R.color.success))
                         headlineTv.text = "У вас установлена актуальная версия"
                         detailsTv.text = "Последний релиз на GitHub: ${remote.displayLabel()}\n$apkInfo"
-                        if (apk != null) {
-                            btnAction.text = "Скачать заново"
-                            btnAction.visibility = View.VISIBLE
-                            actionMode = "install"
-                        }
+                        // Актуальная версия: кнопка скачивания/установки не показывается.
+                        // Переустановить вручную можно через «Открыть страницу релизов».
+                        btnAction.visibility = View.GONE
+                        actionMode = "none"
                         LocalSenderEngine.appendLog("Установлена актуальная версия (${remote.displayLabel()})")
                     }
                 }.onFailure { err ->
@@ -650,6 +649,7 @@ class MainActivity : AppCompatActivity(), LocalSenderEngine.Listener {
                 runCheck()
                 return@setOnClickListener
             }
+            if (actionMode != "install") return@setOnClickListener
             val targetRemote = latestRemote ?: return@setOnClickListener
 
             isDownloading = true
@@ -740,6 +740,14 @@ class MainActivity : AppCompatActivity(), LocalSenderEngine.Listener {
     }
 
     private fun launchApkInstaller(apkFile: File) {
+        val signatureCheck = AppUpdater.checkInstalledSignature(this, apkFile)
+        if (signatureCheck == AppUpdater.SignatureCheck.MISMATCH) {
+            LocalSenderEngine.appendLog(
+                "Обновление отклонено: подпись APK не совпадает с подписью установленного приложения"
+            )
+            showSignatureMismatchDialog()
+            return
+        }
         try {
             startActivity(AppUpdater.buildInstallApkIntent(this, apkFile))
         } catch (e: Exception) {
@@ -749,6 +757,37 @@ class MainActivity : AppCompatActivity(), LocalSenderEngine.Listener {
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    /**
+     * Android не позволяет обновить приложение, если новый APK подписан другим ключом
+     * (системная ошибка «Приложение не установлено, так как оно конфликтует с другим пакетом»).
+     * Объясняем причину и предлагаем безопасный путь: удалить старую версию и установить новую.
+     */
+    private fun showSignatureMismatchDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Несовместимая подпись обновления")
+            .setMessage(
+                "Android не может обновить приложение: скачанное обновление подписано другим ключом, " +
+                    "чем установленная версия (например, на телефоне стоит локальная или debug-сборка).\n\n" +
+                    "Чтобы обновиться:\n" +
+                    "1. Скачайте APK со страницы релизов (кнопка ниже) в «Загрузки».\n" +
+                    "2. Удалите текущий LocalSender.\n" +
+                    "3. Установите скачанный APK из «Загрузок».\n\n" +
+                    "Файлы в «Загрузки / LocalSender» не пострадают."
+            )
+            .setPositiveButton("Открыть страницу релизов") { _, _ ->
+                openReleaseInBrowser(AppUpdater.RELEASE_PAGE_URL)
+            }
+            .setNeutralButton("Удалить приложение") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")))
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Не удалось открыть удаление приложения", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun openReleaseInBrowser(url: String) {

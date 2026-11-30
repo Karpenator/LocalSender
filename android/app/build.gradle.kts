@@ -91,6 +91,27 @@ android {
     }
 }
 
+// Fail-fast: релизный APK никогда не должен подписываться debug-ключом.
+// Молчаливый fallback на debug-подпись давал пакет, конфликтующий с обновлениями
+// с GitHub Releases («Приложение не установлено, так как оно конфликтует с другим пакетом»).
+val releaseSigningConfigured = android.signingConfigs.findByName("release") != null
+tasks.configureEach {
+    if (!releaseSigningConfigured &&
+        (name == "packageRelease" || name == "validateSigningRelease" || name == "bundleRelease")
+    ) {
+        doFirst {
+            throw GradleException(
+                "Keystore для release-сборки не найден: ожидался android/app/release.jks " +
+                    "(или файл по ANDROID_KEYSTORE_PATH). Упаковка release-APK с debug-подписью запрещена — " +
+                    "такой пакет конфликтует с установленными обновлениями с GitHub Releases " +
+                    "(«Приложение не установлено, так как оно конфликтует с другим пакетом»). " +
+                    "Создайте keystore и положите его в android/app/release.jks либо задайте секрет " +
+                    "ANDROID_KEYSTORE_BASE64 (подробнее — README, раздел «Решение проблем»)."
+            )
+        }
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")

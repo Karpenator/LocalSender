@@ -77,4 +77,31 @@ class AppUpdaterTest {
         assertTrue(newerVersion.updateAvailable)
         assertEquals("newer-version", newerVersion.reason)
     }
+
+    @Test
+    fun signatureMatchClassificationHandlesMissingAndDifferingDigests() {
+        val installed = setOf("aa11", "bb22")
+
+        assertEquals(AppUpdater.SignatureCheck.MATCH, AppUpdater.classifySignatureMatch(installed, setOf("bb22")))
+        assertEquals(
+            AppUpdater.SignatureCheck.MISMATCH,
+            AppUpdater.classifySignatureMatch(installed, setOf("cc33"))
+        )
+        assertEquals(AppUpdater.SignatureCheck.UNKNOWN, AppUpdater.classifySignatureMatch(emptySet(), setOf("cc33")))
+        assertEquals(AppUpdater.SignatureCheck.UNKNOWN, AppUpdater.classifySignatureMatch(installed, emptySet()))
+        assertEquals(AppUpdater.SignatureCheck.UNKNOWN, AppUpdater.classifySignatureMatch(emptySet(), emptySet()))
+    }
+
+    @Test
+    fun sha256HexEncodesBytesAsLowercaseHex() {
+        // Известный эталон: SHA-256("abc")
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            AppUpdater.sha256Hex("abc".toByteArray(Charsets.UTF_8))
+        )
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            AppUpdater.sha256Hex(ByteArray(0))
+        )
+    }
 }

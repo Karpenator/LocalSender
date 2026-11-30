@@ -2,7 +2,11 @@ package com.karpenator.localsender.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -17,6 +21,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -480,6 +485,75 @@ object AppUpdater {
 
     fun canInstallPackages(context: Context): Boolean {
         return context.packageManager.canRequestPackageInstalls()
+    }
+
+    /** Результат сверки подписи скачанного APK с подписью установленного приложения. */
+    enum class SignatureCheck {
+        MATCH,
+        MISMATCH,
+        UNKNOWN
+    }
+
+    /** Чистая логика сравнения множеств отпечатков подписей (тестируется без Android). */
+    fun classifySignatureMatch(installed: Set<String>, incoming: Set<String>): SignatureCheck {
+        if (installed.isEmpty() || incoming.isEmpty()) return SignatureCheck.UNKNOWN
+        return if (installed.intersect(incoming).isNotEmpty()) {
+            SignatureCheck.MATCH
+        } else {
+            SignatureCheck.MISMATCH
+        }
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+    }
+
+    /**
+     * Android запрещает обновление при APK, подписанном другим ключом
+     * («Приложение не установлено, так как оно конфликтует с другим пакетом»).
+     * Сверяем подписи заранее, чтобы показать понятное сообщение вместо системной ошибки.
+     */
+    @Suppress("DEPRECATION")
+    fun checkInstalledSignature(context: Context, apkFile: File): SignatureCheck {
+        return try {
+            val packageManager = context.packageManager
+            val flags = signatureQueryFlags()
+            val archiveInfo = packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return SignatureCheck.UNKNOWN
+            val installedInfo = packageManager.getPackageInfo(context.packageName, flags)
+            classifySignatureMatch(signatureDigests(installedInfo), signatureDigests(archiveInfo))
+        } catch (e: Exception) {
+            SignatureCheck.UNKNOWN
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signatureQueryFlags(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signatureDigests(info: PackageInfo): Set<String> {
+        val digests = mutableSetOf<String>()
+        val collect: (Signature?) -> Unit = { signature ->
+            if (signature != null) {
+                try {
+                    digests.add(sha256Hex(signature.toCharsString().toByteArray(Charsets.UTF_8)))
+                } catch (e: Exception) {
+                    // Пропускаем некорректную подпись — она не сможет совпасть с другой.
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners?.forEach { collect(it) }
+        }
+        info.signatures?.forEach { collect(it) }
+        return digests
     }
 
     fun buildUnknownSourcesSettingsIntent(context: Context): Intent {
