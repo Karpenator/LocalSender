@@ -5,3 +5,16 @@ dist/
 build/
 *.tgz
 .electron-builder/
+assets/build-info.json
+
+# Android
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/dist/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore

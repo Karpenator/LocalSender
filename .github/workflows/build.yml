@@ -1,0 +1,247 @@
+name: Build PC (Windows) & Android
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Проверка кода и тесты
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies (skip Electron binary download)
+        run: npm ci --ignore-scripts
+
+      - name: Syntax check & unit tests
+        run: |
+          npm run check
+          npm test
+
+  build-windows:
+    name: Сборка ПК (Windows .exe)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate build metadata
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = require("./package.json");
+            const sha = process.env.GITHUB_SHA || "";
+            const info = {
+              version: pkg.version,
+              commit: sha,
+              shortCommit: sha.slice(0, 7),
+              ref: process.env.GITHUB_REF_NAME || "",
+              builtAt: new Date().toISOString()
+            };
+            fs.writeFileSync("assets/build-info.json", JSON.stringify(info, null, 2));
+          '
+
+      - name: Build Windows Installer & Portable (.exe)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run build:win
+
+      - name: Upload Windows PC Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSender-Windows-PC
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  build-android:
+    name: Сборка Android (.apk)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "sdk.dir=${SDK_DIR}" > android/local.properties
+          if [ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Cache Android signing keystore
+        uses: actions/cache@v4
+        with:
+          path: android/app/release.jks
+          key: localsender-android-keystore-v1
+
+      - name: Prepare Android signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/release.jks
+          elif [ ! -f android/app/release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore android/app/release.jks \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localsender \
+              -storepass localsender123 \
+              -keypass localsender123 \
+              -dname "CN=LocalSender, O=Karpenator, C=RU"
+          fi
+
+      - name: Run Android unit tests & assemble signed APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'localsender123' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'localsender' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'localsender123' }}
+        run: |
+          set -o pipefail
+          if ! gradle testDebugUnitTest assembleRelease --no-daemon 2>&1 | tee gradle-build.log; then
+            ERR_SUMMARY=$(grep -E "(^e: |FAILURE:|What went wrong:|^\* |> )" gradle-build.log | tail -n 25 | tr '\n' ' ')
+            echo "::error title=GradleError::${ERR_SUMMARY}"
+            exit 1
+          fi
+
+      - name: Prepare named APK output
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p android/dist
+          cp android/app/build/outputs/apk/release/app-release.apk "android/dist/LocalSender-${VERSION}-Android.apk"
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSender-Android-APK
+          path: android/dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Публикация в GitHub Releases
+    needs:
+      - build-windows
+      - build-android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+
+      - name: Collect release files and generate update manifest
+        run: |
+          mkdir -p release-bundle
+          find downloaded-artifacts -type f \( -name "*.exe" -o -name "*.apk" \) -exec cp {} release-bundle/ \;
+          node -e '
+            const fs = require("fs");
+            const pkg = require("./package.json");
+            const sha = process.env.GITHUB_SHA || "";
+            const manifest = {
+              version: pkg.version,
+              commit: sha,
+              shortCommit: sha.slice(0, 7),
+              ref: process.env.GITHUB_REF_NAME || "",
+              builtAt: new Date().toISOString()
+            };
+            fs.writeFileSync("release-bundle/latest-manifest.json", JSON.stringify(manifest, null, 2));
+          '
+          ls -lh release-bundle/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SAFE_REF="${GITHUB_REF_NAME}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${SAFE_REF}"
+            TITLE="LocalSender ${TAG_NAME} (Windows + Android)"
+          else
+            TAG_NAME="latest"
+            TITLE="LocalSender — Актуальная сборка (${SAFE_REF} @ ${SHORT_SHA})"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "${TAG_NAME}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${TAG_NAME}" --force
+          fi
+
+          NOTES=$(cat <<EOF
+          ### Готовые сборки LocalSender (ПК + Android)
+          - **Ветка / тег**: \`${SAFE_REF}\`
+          - **Коммит**: \`${SHORT_SHA}\`
+          - **Дата сборки**: ${BUILD_DATE}
+
+          #### Скачать:
+          - 🖥 **Windows (Установщик)**: \`LocalSender-Setup-*.exe\`
+          - 💼 **Windows (Portable, без установки)**: \`LocalSender-Portable-*.exe\`
+          - 📱 **Android (Телефон / Планшет)**: \`LocalSender-*-Android.apk\`
+          EOF
+          )
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release edit "${TAG_NAME}" \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              --latest
+            gh release upload "${TAG_NAME}" release-bundle/* --clobber
+          else
+            gh release create "${TAG_NAME}" release-bundle/* \
+              --target "${GITHUB_SHA}" \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              --latest
+          fi

@@ -1,6 +1,8 @@
 const usersContainer = document.getElementById('usersContainer');
 const logElement = document.getElementById('log');
 const refreshBtn = document.getElementById('refreshBtn');
+const connectIpBtn = document.getElementById('connectIpBtn');
+const checkUpdateBtn = document.getElementById('checkUpdateBtn');
 const settingsBtn = document.getElementById('settingsBtn');
 const clearLogBtn = document.getElementById('clearLog');
 const deviceCountEl = document.getElementById('deviceCount');
@@ -8,6 +10,7 @@ const statDevicesEl = document.getElementById('statDevices');
 const statFilesEl = document.getElementById('statFiles');
 const statTotalSentEl = document.getElementById('statTotalSent');
 const statSpeedEl = document.getElementById('statSpeed');
+const appVersionBadge = document.getElementById('appVersionBadge');
 
 let settings = {
   avatarPath: null,
@@ -17,8 +20,11 @@ let settings = {
 
 let localIP = '127.0.0.1';
 let transferStatusTimer = null;
+let currentReleaseHtmlUrl = null;
+let isDownloadingUpdate = false;
 const discoveredDevices = new Map();
 const chatHistories = new Map();
+const unreadCounts = new Map();
 
 function deviceKey(ip) {
   return String(ip).replace(/[^a-zA-Z0-9_-]/g, '-');
@@ -153,9 +159,14 @@ async function refreshStats() {
 
 async function sendPath(targetIP, filePath, displayName) {
   log(`Отправка «${displayName}» на ${targetIP}…`, 'info');
-  const result = await window.electronAPI.sendFile(targetIP, filePath);
-  log(`Файл «${result.filename || displayName}» успешно отправлен на ${targetIP}`, 'success');
-  await refreshStats();
+  try {
+    const result = await window.electronAPI.sendFile(targetIP, filePath);
+    log(`Файл «${result.filename || displayName}» успешно отправлен на ${targetIP}`, 'success');
+    await refreshStats();
+  } catch (error) {
+    resetCardProgress(targetIP === '127.0.0.1' ? localIP : targetIP);
+    throw error;
+  }
 }
 
 async function selectAndSendFiles(targetIP) {
@@ -288,8 +299,21 @@ function updateTransferStatus(label, progress, speed) {
   }
 }
 
-function updateCardProgress(ip, progress, speed, isSending) {
+function resetCardProgress(ip) {
   const key = deviceKey(ip);
+  const container = document.getElementById(`progress-${key}`);
+  const fill = document.getElementById(`progress-fill-${key}`);
+  const cancelBtn = document.getElementById(`cancel-btn-${key}`);
+  if (container) container.classList.remove('active');
+  if (fill) fill.style.width = '0%';
+  if (cancelBtn) cancelBtn.style.display = 'none';
+  if (transferStatusTimer) clearTimeout(transferStatusTimer);
+  statSpeedEl.textContent = 'Готово';
+}
+
+function updateCardProgress(ip, progress, speed, isSending) {
+  const cardIp = ip === '127.0.0.1' ? localIP : ip;
+  const key = deviceKey(cardIp);
   const container = document.getElementById(`progress-${key}`);
   const fill = document.getElementById(`progress-fill-${key}`);
   const text = document.getElementById(`progress-text-${key}`);
@@ -305,7 +329,7 @@ function updateCardProgress(ip, progress, speed, isSending) {
   speedText.textContent = formatSpeed(speed);
 
   const cancelBtn = document.getElementById(`cancel-btn-${key}`);
-  if (cancelBtn) cancelBtn.style.display = (safeProgress > 0 && safeProgress < 100) ? 'inline-block' : 'none';
+  if (cancelBtn) cancelBtn.style.display = (isSending && safeProgress > 0 && safeProgress < 100) ? 'inline-block' : 'none';
 
   if (safeProgress >= 100) {
     setTimeout(() => {
@@ -321,6 +345,154 @@ function openSettings() {
   document.getElementById('avatarPathInput').value = settings.avatarPath || '';
   document.getElementById('savePathInput').value = settings.savePath || '';
   document.getElementById('settingsModal').classList.add('active');
+}
+
+function formatBuildLabel(info) {
+  if (!info) return '1.0.0';
+  const ver = info.version || '1.0.0';
+  return info.shortCommit ? `${ver} (сборка ${info.shortCommit})` : ver;
+}
+
+async function openUpdateModalAndCheck() {
+  const modal = document.getElementById('updateModal');
+  const currentVerEl = document.getElementById('updateCurrentVersionText');
+  const statusBox = document.getElementById('updateStatusBox');
+  const headlineEl = document.getElementById('updateStatusHeadline');
+  const detailsEl = document.getElementById('updateStatusDetails');
+  const notesBox = document.getElementById('updateNotesBox');
+  const progressSection = document.getElementById('updateProgressSection');
+  const installBtn = document.getElementById('installUpdateBtn');
+  const cancelBtn = document.getElementById('cancelUpdateDownloadBtn');
+
+  if (!modal) return;
+  modal.classList.add('active');
+
+  if (isDownloadingUpdate) return;
+
+  statusBox.className = 'update-status-box';
+  headlineEl.textContent = 'Проверка обновлений на GitHub Releases…';
+  detailsEl.textContent = 'Запрашиваем информацию о последнем релизе…';
+  notesBox.style.display = 'none';
+  progressSection.style.display = 'none';
+  installBtn.style.display = 'none';
+  cancelBtn.style.display = 'none';
+
+  try {
+    const localInfo = await window.electronAPI.getAppVersionInfo();
+    const modeLabel = localInfo.isPortable
+      ? 'Portable'
+      : (localInfo.isPackaged ? 'Установленная версия' : 'Режим разработки');
+    currentVerEl.textContent = `Текущая версия: ${formatBuildLabel(localInfo)} · ${modeLabel}`;
+    currentReleaseHtmlUrl = localInfo.releasePageUrl;
+  } catch (err) {
+    currentVerEl.textContent = 'Текущая версия: 1.0.0';
+  }
+
+  try {
+    log('Проверка наличия обновлений на GitHub Releases…', 'info');
+    const result = await window.electronAPI.checkAppUpdate();
+    currentReleaseHtmlUrl = result.remote?.htmlUrl || currentReleaseHtmlUrl;
+
+    const remoteLabel = formatBuildLabel(result.remote);
+    const asset = result.remote?.selectedAsset;
+    const assetInfo = asset
+      ? `Файл: ${asset.name}${asset.size ? ` (${formatBytes(asset.size)})` : ''}`
+      : 'Установочный .exe файл в релизе не найден';
+
+    if (result.remote?.notes) {
+      notesBox.textContent = result.remote.notes;
+      notesBox.style.display = 'block';
+    }
+
+    if (result.updateAvailable) {
+      statusBox.className = 'update-status-box is-available';
+      headlineEl.textContent = `Доступно обновление: ${remoteLabel}`;
+      detailsEl.textContent = `${result.remote.title || ''} · ${assetInfo}`;
+      if (asset) {
+        installBtn.textContent = 'Скачать и установить';
+        installBtn.dataset.mode = 'install';
+        installBtn.style.display = 'inline-flex';
+      }
+      log(`Найдено обновление приложения: ${remoteLabel}`, 'success');
+    } else {
+      statusBox.className = 'update-status-box is-up-to-date';
+      headlineEl.textContent = 'У вас установлена актуальная версия приложения';
+      detailsEl.textContent = `Последний релиз на GitHub: ${remoteLabel}. ${assetInfo}`;
+      if (asset) {
+        installBtn.textContent = 'Скачать заново';
+        installBtn.dataset.mode = 'install';
+        installBtn.style.display = 'inline-flex';
+      }
+      log(`Установлена актуальная версия (${remoteLabel})`, 'info');
+    }
+  } catch (error) {
+    statusBox.className = 'update-status-box is-error';
+    headlineEl.textContent = 'Не удалось проверить обновление';
+    detailsEl.textContent = errorMessage(error);
+    installBtn.textContent = 'Повторить проверку';
+    installBtn.dataset.mode = 'retry';
+    installBtn.style.display = 'inline-flex';
+    log(`Ошибка проверки обновлений: ${errorMessage(error)}`, 'error');
+  }
+}
+
+async function handleInstallOrRetryClick() {
+  const installBtn = document.getElementById('installUpdateBtn');
+  if (!installBtn || isDownloadingUpdate) return;
+
+  if (installBtn.dataset.mode === 'retry') {
+    await openUpdateModalAndCheck();
+    return;
+  }
+
+  const statusBox = document.getElementById('updateStatusBox');
+  const headlineEl = document.getElementById('updateStatusHeadline');
+  const detailsEl = document.getElementById('updateStatusDetails');
+  const progressSection = document.getElementById('updateProgressSection');
+  const progressFill = document.getElementById('updateProgressFill');
+  const progressPercent = document.getElementById('updateProgressPercent');
+  const progressBytes = document.getElementById('updateProgressBytes');
+  const cancelBtn = document.getElementById('cancelUpdateDownloadBtn');
+  const closeBtn = document.getElementById('closeUpdateModalBtn');
+
+  isDownloadingUpdate = true;
+  installBtn.style.display = 'none';
+  cancelBtn.style.display = 'inline-flex';
+  closeBtn.disabled = true;
+  progressSection.style.display = 'block';
+  progressFill.style.width = '0%';
+  progressPercent.textContent = '0%';
+  progressBytes.textContent = 'Подключение к GitHub Releases…';
+  statusBox.className = 'update-status-box';
+  headlineEl.textContent = 'Скачивание обновления…';
+  detailsEl.textContent = 'После завершения загрузки установка запустится автоматически.';
+
+  try {
+    const outcome = await window.electronAPI.downloadAndInstallUpdate();
+    if (outcome && outcome.action === 'saved-dev') {
+      statusBox.className = 'update-status-box is-up-to-date';
+      headlineEl.textContent = 'Установщик скачан (режим разработки)';
+      detailsEl.textContent = `Файл сохранён в: ${outcome.filePath}`;
+      log(`Обновление скачано: ${outcome.filePath}`, 'success');
+    } else {
+      statusBox.className = 'update-status-box is-up-to-date';
+      headlineEl.textContent = 'Запуск установки обновления…';
+      detailsEl.textContent = 'Сейчас приложение закроется и установит новую версию.';
+      log('Обновление скачано, запуск установки…', 'success');
+    }
+  } catch (error) {
+    statusBox.className = 'update-status-box is-error';
+    headlineEl.textContent = 'Загрузка обновления прервана';
+    detailsEl.textContent = errorMessage(error);
+    installBtn.textContent = 'Повторить';
+    installBtn.dataset.mode = 'install';
+    installBtn.style.display = 'inline-flex';
+    log(`Ошибка обновления: ${errorMessage(error)}`, 'error');
+  } finally {
+    isDownloadingUpdate = false;
+    cancelBtn.style.display = 'none';
+    closeBtn.disabled = false;
+  }
 }
 
 function ensureChatModal() {
@@ -387,6 +559,13 @@ function renderChatMessage(sender, text, isOutgoing) {
   container.scrollTop = container.scrollHeight;
 }
 
+function updateUnreadBadge(targetIP) {
+  const btn = document.querySelector(`#device-${deviceKey(targetIP)} .chat-btn`);
+  if (!btn) return;
+  const unread = unreadCounts.get(targetIP) || 0;
+  btn.textContent = unread > 0 ? `Чат (${unread})` : 'Чат';
+}
+
 function addChatMessage(targetIP, sender, text, isOutgoing) {
   const history = chatHistories.get(targetIP) || [];
   history.push({ sender, text, isOutgoing });
@@ -396,12 +575,17 @@ function addChatMessage(targetIP, sender, text, isOutgoing) {
   const modal = document.getElementById('chatModal');
   if (modal?.classList.contains('active') && modal.targetIP === targetIP) {
     renderChatMessage(sender, text, isOutgoing);
+  } else if (!isOutgoing) {
+    unreadCounts.set(targetIP, (unreadCounts.get(targetIP) || 0) + 1);
+    updateUnreadBadge(targetIP);
   }
 }
 
 function openChatModal(targetIP, targetName) {
   const chatModal = ensureChatModal();
   chatModal.targetIP = targetIP;
+  unreadCounts.set(targetIP, 0);
+  updateUnreadBadge(targetIP);
   document.getElementById('chatModalTitle').textContent = `Чат с ${targetName} (${targetIP})`;
 
   const container = document.getElementById('chatMessagesContainer');
@@ -428,6 +612,7 @@ function registerIpcListeners() {
     log(`Получен файл «${fileInfo.filename}» (${formatBytes(fileInfo.size)}), сохранён в ${fileInfo.path}`, 'success');
   });
   window.electronAPI.onFileReceiveError((data) => {
+    resetCardProgress(localIP);
     log(`Ошибка получения${data.filename ? ` «${data.filename}»` : ''}: ${data.message}`, 'error');
   });
   window.electronAPI.onDiscoveryError((data) => log(data.message, 'error'));
@@ -437,6 +622,20 @@ function registerIpcListeners() {
     addChatMessage(sourceIP, knownName, data.text, false);
     log(`Сообщение от ${knownName} (${sourceIP}): ${data.text}`, 'info');
   });
+  window.electronAPI.onUpdateDownloadProgress((progress) => {
+    const progressFill = document.getElementById('updateProgressFill');
+    const progressPercent = document.getElementById('updateProgressPercent');
+    const progressBytes = document.getElementById('updateProgressBytes');
+    if (!progressFill || !progressPercent || !progressBytes) return;
+
+    const pct = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    progressFill.style.width = `${pct}%`;
+    progressPercent.textContent = `${pct}%`;
+    const downloadedStr = formatBytes(progress.downloadedBytes || 0);
+    const totalStr = progress.totalBytes > 0 ? ` / ${formatBytes(progress.totalBytes)}` : '';
+    const speedStr = progress.speedBytesPerSec > 0 ? ` · ${formatSpeed(progress.speedBytesPerSec)}` : '';
+    progressBytes.textContent = `${downloadedStr}${totalStr}${speedStr}`;
+  });
 }
 
 registerIpcListeners();
@@ -444,6 +643,15 @@ registerIpcListeners();
 document.addEventListener('DOMContentLoaded', async () => {
   await loadSettings();
   localIP = await window.electronAPI.getLocalIP();
+
+  try {
+    const verInfo = await window.electronAPI.getAppVersionInfo();
+    if (appVersionBadge && verInfo?.version) {
+      appVersionBadge.textContent = verInfo.shortCommit
+        ? `v${verInfo.version} · ${verInfo.shortCommit}`
+        : `v${verInfo.version}`;
+    }
+  } catch (err) {}
 
   document.querySelector('.avatar-local')?.remove();
   usersContainer.prepend(createAvatar(localIP, settings.localName, true));
@@ -464,6 +672,54 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   settingsBtn.addEventListener('click', openSettings);
   clearLogBtn.addEventListener('click', () => logElement.replaceChildren());
+
+  if (checkUpdateBtn) {
+    checkUpdateBtn.addEventListener('click', () => {
+      openUpdateModalAndCheck();
+    });
+  }
+
+  const updateModal = document.getElementById('updateModal');
+  if (updateModal) {
+    document.getElementById('closeUpdateModalBtn').addEventListener('click', () => {
+      if (!isDownloadingUpdate) updateModal.classList.remove('active');
+    });
+    document.getElementById('installUpdateBtn').addEventListener('click', handleInstallOrRetryClick);
+    document.getElementById('cancelUpdateDownloadBtn').addEventListener('click', () => {
+      window.electronAPI.cancelAppUpdate();
+    });
+    document.getElementById('openReleasePageBtn').addEventListener('click', () => {
+      window.electronAPI.openReleasePage(currentReleaseHtmlUrl).catch((error) => {
+        log(`Не удалось открыть страницу релиза: ${errorMessage(error)}`, 'error');
+      });
+    });
+  }
+
+  const connectIpModal = document.getElementById('connectIpModal');
+  const manualIpInput = document.getElementById('manualIpInput');
+  if (connectIpBtn && connectIpModal) {
+    connectIpBtn.addEventListener('click', () => {
+      manualIpInput.value = '';
+      connectIpModal.classList.add('active');
+      manualIpInput.focus();
+    });
+    document.getElementById('cancelConnectIp').addEventListener('click', () => {
+      connectIpModal.classList.remove('active');
+    });
+    const submitManualIp = async () => {
+      try {
+        const ip = await window.electronAPI.connectPeer(manualIpInput.value);
+        connectIpModal.classList.remove('active');
+        log(`Запрос подключения отправлен на ${ip}…`, 'info');
+      } catch (error) {
+        log(`Ошибка подключения по IP: ${errorMessage(error)}`, 'error');
+      }
+    };
+    document.getElementById('confirmConnectIp').addEventListener('click', submitManualIp);
+    manualIpInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') submitManualIp();
+    });
+  }
 
   const settingsModal = document.getElementById('settingsModal');
   document.getElementById('cancelSettings').addEventListener('click', () => {

@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const dgram = require('dgram');
 const http = require('http');
+const { spawn, execFileSync } = require('child_process');
 const { Server } = require('socket.io');
 const { io } = require('socket.io-client');
 const { ZipArchive } = require('archiver');
@@ -12,8 +13,17 @@ const {
   createTransferHeader,
   parseTransferHeader,
   sanitizeFilename,
+  buildUniqueRelativePath,
   normalizeRemoteAddress
 } = require('./transfer-utils');
+const {
+  RELEASE_PAGE_URL,
+  isTrustedGithubUrl,
+  selectWindowsAsset,
+  evaluateUpdate,
+  fetchLatestReleaseInfo,
+  downloadReleaseAsset
+} = require('./update-utils');
 
 // Отключение GPU
 app.commandLine.appendSwitch('disable-software-rasterizer');
@@ -108,6 +118,7 @@ function createWindow() {
     height: 750,
     minWidth: 760,
     minHeight: 600,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -138,15 +149,14 @@ function createWindow() {
   mainWindow.loadFile('index.html');
 }
 
-// Резервируем уникальное имя, учитывая и файлы, которые принимаются параллельно.
+// Резервируем уникальное имя, учитывая и файлы, которые принимаются параллельно,
+// а также сохраняя структуру вложенных папок (например, Folder/sub/file (1).jpg).
 function reserveReceivePath(directory, filename) {
-  const extension = path.extname(filename);
-  const basename = path.basename(filename, extension);
-  let candidate = path.join(directory, filename);
+  let candidate = path.join(directory, buildUniqueRelativePath(filename, 0));
   let suffix = 1;
 
   while (fs.existsSync(candidate) || reservedReceivePaths.has(candidate)) {
-    candidate = path.join(directory, `${basename} (${suffix})${extension}`);
+    candidate = path.join(directory, buildUniqueRelativePath(filename, suffix));
     suffix++;
   }
 
@@ -218,8 +228,10 @@ function startFileServer() {
       try {
         // Между началом и концом передачи файл мог создать другой процесс.
         if (fs.existsSync(filePath)) {
+          const baseDir = settings.savePath || app.getPath('downloads');
           reservedReceivePaths.delete(filePath);
-          filePath = reserveReceivePath(path.dirname(filePath), path.basename(filename));
+          filePath = reserveReceivePath(baseDir, filename);
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
         }
         fs.renameSync(temporaryPath, filePath);
         temporaryPath = null;
@@ -392,12 +404,18 @@ function startSocketIOServer() {
 
   ioServer.on('connection', (socket) => {
     const sourceIP = normalizeRemoteAddress(socket.handshake.address || socket.conn.remoteAddress);
+    if (sourceIP && !isOwnAddress(sourceIP)) {
+      peerLastSeen.set(sourceIP, Date.now());
+      connectToPeer(sourceIP);
+    }
 
     socket.on('ping-check', (timestamp, callback) => {
+      if (sourceIP && !isOwnAddress(sourceIP)) peerLastSeen.set(sourceIP, Date.now());
       if (typeof callback === 'function' && Number.isFinite(timestamp)) callback(timestamp);
     });
 
     socket.on('get-status', (callback) => {
+      if (sourceIP && !isOwnAddress(sourceIP)) peerLastSeen.set(sourceIP, Date.now());
       if (typeof callback === 'function') {
         callback({
           name: settings.localName || os.hostname(),
@@ -409,6 +427,10 @@ function startSocketIOServer() {
     socket.on('chat-message', (data) => {
       const text = cleanText(data && data.text, '', 4000);
       if (!text || !sourceIP) return;
+      if (!isOwnAddress(sourceIP)) {
+        peerLastSeen.set(sourceIP, Date.now());
+        connectToPeer(sourceIP, data && data.senderName);
+      }
       sendToRenderer('chat-message-received', {
         senderName: cleanText(data && data.senderName, 'Unknown device'),
         text,
@@ -722,6 +744,9 @@ async function createDirectoryArchive(sourcePath) {
 }
 
 async function sendFile(targetIP, targetPath, headerFilename = null, silent = false) {
+  if (sendCancelled) {
+    throw new Error('Отправка отменена пользователем');
+  }
   validateTransferTarget(targetIP);
   if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) {
     throw new Error('Некорректный путь к файлу');
@@ -739,27 +764,31 @@ async function sendFile(targetIP, targetPath, headerFilename = null, silent = fa
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
           const full = path.join(dir, entry.name);
           if (entry.isDirectory()) traverse(full);
-          else files.push(full);
+          else if (entry.isFile()) files.push(full);
         }
       }
       traverse(targetPath);
-let totalSize = 0;
+      let totalSize = 0;
       for (const f of files) {
         try { totalSize += fs.statSync(f).size; } catch (e) {}
       }
       const folderName = path.basename(targetPath);
+      if (files.length === 0) {
+        throw new Error('Папка пуста — нет файлов для отправки');
+      }
       let totalSent = 0;
-      let lastReportTime = Date.now();
+      const folderStartTime = Date.now();
       const results = [];
       for (const file of files) {
+        if (sendCancelled) {
+          throw new Error('Отправка отменена пользователем');
+        }
         const relPath = path.join(folderName, path.relative(targetPath, file)).replace(/\\/g, '/');
         const res = await sendFile(targetIP, file, relPath, true);
         results.push(res);
         totalSent += (res && typeof res.size === 'number') ? res.size : 0;
-        const now = Date.now();
-        const duration = (now - lastReportTime) / 1000;
-        const speed = duration > 0 ? Math.round(totalSent / duration) : 0;
-        lastReportTime = now;
+        const elapsedSeconds = Math.max(0.05, (Date.now() - folderStartTime) / 1000);
+        const speed = Math.round(totalSent / elapsedSeconds);
         sendToRenderer('file-send-progress', {
           targetIP,
           filename: folderName,
@@ -877,6 +906,7 @@ let totalSize = 0;
 
 // Отправка файла или папки в локальной сети.
 ipcMain.handle('send-file', async (event, targetIP, targetPath) => {
+  sendCancelled = false;
   return sendFile(targetIP, targetPath);
 });
 
@@ -943,6 +973,20 @@ ipcMain.handle('scan-network', async () => {
   scanNetwork();
 });
 
+ipcMain.handle('connect-peer', async (_event, rawIP) => {
+  const ip = typeof rawIP === 'string' ? rawIP.trim() : '';
+  if (net.isIP(ip) !== 4) {
+    throw new Error('Введите корректный IPv4-адрес (например, 192.168.1.45)');
+  }
+  if (isOwnAddress(ip) || ip === '127.0.0.1') {
+    throw new Error('Это IP-адрес текущего компьютера');
+  }
+  peerLastSeen.set(ip, Date.now());
+  sendDiscoveryPacket('hello', ip, DISCOVERY_PORT);
+  connectToPeer(ip);
+  return ip;
+});
+
 ipcMain.handle('get-stats', async () => ({
   filesSent: filesSentCount,
   filesReceived: filesReceivedCount,
@@ -950,8 +994,198 @@ ipcMain.handle('get-stats', async () => ({
 }));
 
 let currentSendSocket = null;
+let sendCancelled = false;
+let cachedLocalBuildInfo = null;
+let lastCheckedReleaseInfo = null;
+let currentUpdateAbortController = null;
+
+function getLocalBuildInfo() {
+  if (cachedLocalBuildInfo) return cachedLocalBuildInfo;
+
+  let version = app.getVersion() || '1.0.0';
+  let commit = '';
+  let builtAt = '';
+
+  const buildInfoPath = path.join(__dirname, 'assets', 'build-info.json');
+  try {
+    if (fs.existsSync(buildInfoPath)) {
+      const parsed = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        version = parsed.version.trim();
+      }
+      if (typeof parsed.commit === 'string') {
+        commit = parsed.commit.trim().toLowerCase();
+      }
+      if (typeof parsed.builtAt === 'string') {
+        builtAt = parsed.builtAt.trim();
+      }
+    }
+  } catch (error) {}
+
+  if (!commit && !app.isPackaged) {
+    try {
+      commit = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: __dirname,
+        encoding: 'utf8',
+        timeout: 2000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim().toLowerCase();
+    } catch (error) {}
+  }
+
+  cachedLocalBuildInfo = {
+    version,
+    commit,
+    shortCommit: commit ? commit.slice(0, 7) : '',
+    builtAt,
+    isPackaged: Boolean(app.isPackaged),
+    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+    releasePageUrl: RELEASE_PAGE_URL
+  };
+  return cachedLocalBuildInfo;
+}
+
+function launchPortableSelfUpdate(downloadedExePath, targetPortableExePath) {
+  const psScript = [
+    '$src = $env:LS_UPDATE_SRC',
+    '$dst = $env:LS_UPDATE_DST',
+    'for ($i = 0; $i -lt 35; $i++) {',
+    '  Start-Sleep -Milliseconds 700',
+    '  try {',
+    '    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
+    '    Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue',
+    '    Start-Process -FilePath $dst',
+    '    exit 0',
+    '  } catch {}',
+    '}',
+    'Start-Process -FilePath $src'
+  ].join('\n');
+
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+    {
+      detached: true,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        LS_UPDATE_SRC: downloadedExePath,
+        LS_UPDATE_DST: targetPortableExePath
+      }
+    }
+  );
+  child.unref();
+}
+
+ipcMain.handle('get-app-version-info', async () => {
+  return getLocalBuildInfo();
+});
+
+ipcMain.handle('check-app-update', async () => {
+  const local = getLocalBuildInfo();
+  const remote = await fetchLatestReleaseInfo();
+  lastCheckedReleaseInfo = remote;
+
+  const selectedAsset = selectWindowsAsset(remote, local.isPortable);
+  const evaluation = evaluateUpdate(local, remote);
+
+  return {
+    local,
+    remote: {
+      tagName: remote.tagName,
+      title: remote.title,
+      version: remote.version,
+      commit: remote.commit,
+      shortCommit: remote.shortCommit,
+      publishedAt: remote.publishedAt,
+      htmlUrl: remote.htmlUrl,
+      notes: remote.notes,
+      selectedAsset: selectedAsset
+        ? { name: selectedAsset.name, size: selectedAsset.size }
+        : null
+    },
+    ...evaluation
+  };
+});
+
+ipcMain.handle('download-and-install-update', async () => {
+  if (currentUpdateAbortController) {
+    throw new Error('Загрузка обновления уже выполняется');
+  }
+
+  const local = getLocalBuildInfo();
+  const remote = lastCheckedReleaseInfo || await fetchLatestReleaseInfo();
+  lastCheckedReleaseInfo = remote;
+
+  const asset = selectWindowsAsset(remote, local.isPortable);
+  if (!asset) {
+    throw new Error('В релизе GitHub не найден установочный .exe файл для Windows');
+  }
+
+  const safeAssetName = path.basename(asset.name).replace(/[^a-zA-Z0-9._-]/g, '_') || 'LocalSender-Update.exe';
+  const destinationDir = local.isPackaged ? app.getPath('temp') : (settings.savePath || app.getPath('downloads'));
+  fs.mkdirSync(destinationDir, { recursive: true });
+  const destinationPath = path.join(destinationDir, safeAssetName);
+
+  currentUpdateAbortController = new AbortController();
+  try {
+    await downloadReleaseAsset(asset, destinationPath, {
+      signal: currentUpdateAbortController.signal,
+      onProgress: (progress) => {
+        sendToRenderer('update-download-progress', progress);
+      }
+    });
+  } finally {
+    currentUpdateAbortController = null;
+  }
+
+  if (!local.isPackaged) {
+    shell.showItemInFolder(destinationPath);
+    return {
+      action: 'saved-dev',
+      filePath: destinationPath
+    };
+  }
+
+  if (local.isPortable && process.env.PORTABLE_EXECUTABLE_FILE) {
+    launchPortableSelfUpdate(destinationPath, process.env.PORTABLE_EXECUTABLE_FILE);
+    setTimeout(() => app.quit(), 250);
+    return {
+      action: 'installing-portable',
+      filePath: destinationPath
+    };
+  }
+
+  const installer = spawn(destinationPath, [], {
+    detached: true,
+    stdio: 'ignore'
+  });
+  installer.unref();
+  setTimeout(() => app.quit(), 300);
+
+  return {
+    action: 'installing-setup',
+    filePath: destinationPath
+  };
+});
+
+ipcMain.on('cancel-app-update', () => {
+  if (currentUpdateAbortController) {
+    currentUpdateAbortController.abort();
+  }
+});
+
+ipcMain.handle('open-release-page', async (_event, rawUrl) => {
+  const targetUrl = (typeof rawUrl === 'string' && isTrustedGithubUrl(rawUrl))
+    ? rawUrl
+    : RELEASE_PAGE_URL;
+  await shell.openExternal(targetUrl);
+  return true;
+});
 
 ipcMain.on('cancel-send-file', () => {
+  sendCancelled = true;
   if (currentSendSocket && !currentSendSocket.destroyed) {
     try { currentSendSocket.destroy(); } catch (e) {}
   }

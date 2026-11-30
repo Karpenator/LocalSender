@@ -91,6 +91,21 @@ function sanitizeFilename(filename) {
   return safeParts.join('/') || 'file';
 }
 
+function buildUniqueRelativePath(filename, suffix) {
+  const safe = sanitizeFilename(filename);
+  if (!Number.isInteger(suffix) || suffix <= 0) return safe;
+
+  const slashIndex = safe.lastIndexOf('/');
+  const dir = slashIndex >= 0 ? safe.slice(0, slashIndex) : '';
+  const base = slashIndex >= 0 ? safe.slice(slashIndex + 1) : safe;
+  const dotIndex = base.lastIndexOf('.');
+  const hasExtension = dotIndex > 0;
+  const stem = hasExtension ? base.slice(0, dotIndex) : base;
+  const ext = hasExtension ? base.slice(dotIndex) : '';
+  const nextBase = `${stem} (${suffix})${ext}`;
+  return dir ? `${dir}/${nextBase}` : nextBase;
+}
+
 function normalizeRemoteAddress(address) {
   if (typeof address !== 'string') return null;
   if (address === '::1') return '127.0.0.1';
@@ -103,5 +118,6 @@ module.exports = {
   createTransferHeader,
   parseTransferHeader,
   sanitizeFilename,
+  buildUniqueRelativePath,
   normalizeRemoteAddress
 };

@@ -38,6 +38,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getLocalIP: () => ipcRenderer.invoke('get-local-ip'),
   getDefaultSavePath: () => ipcRenderer.invoke('get-default-save-path'),
   scanNetwork: () => ipcRenderer.invoke('scan-network'),
+  connectPeer: (ip) => ipcRenderer.invoke('connect-peer', ip),
   getStats: () => ipcRenderer.invoke('get-stats'),
-  cancelSendFile: () => ipcRenderer.send('cancel-send-file')
+  cancelSendFile: () => ipcRenderer.send('cancel-send-file'),
+  getAppVersionInfo: () => ipcRenderer.invoke('get-app-version-info'),
+  checkAppUpdate: () => ipcRenderer.invoke('check-app-update'),
+  downloadAndInstallUpdate: () => ipcRenderer.invoke('download-and-install-update'),
+  cancelAppUpdate: () => ipcRenderer.send('cancel-app-update'),
+  openReleasePage: (url) => ipcRenderer.invoke('open-release-page', url),
+  onUpdateDownloadProgress: (callback) => subscribe('update-download-progress', callback)
 });

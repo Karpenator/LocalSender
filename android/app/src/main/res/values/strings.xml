@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalSender</string>
+    <string name="app_subtitle">Передача файлов по Wi‑Fi между ПК и телефоном</string>
+    <string name="status_online">В сети</string>
+    <string name="btn_refresh">Обновить</string>
+    <string name="btn_connect_ip">По IP</string>
+    <string name="btn_settings">Настройки</string>
+    <string name="btn_check_update">Проверить обновление приложения</string>
+    <string name="btn_send_files">Файлы</string>
+    <string name="btn_send_folder">Папка</string>
+    <string name="btn_chat">Чат</string>
+    <string name="btn_cancel">Отмена</string>
+    <string name="btn_open">Открыть</string>
+    <string name="btn_clear">Очистить</string>
+    <string name="section_devices">Устройства в сети</string>
+    <string name="section_received">Принятые файлы (Download/LocalSender)</string>
+    <string name="section_logs">Логи приложения</string>
+    <string name="empty_devices">Другие устройства пока не найдены.\nУбедитесь, что ПК и телефон в одной сети Wi‑Fi, или нажмите «По IP».</string>
+    <string name="empty_received">Принятые с ПК или других телефонов файлы появятся здесь.</string>
+</resources>

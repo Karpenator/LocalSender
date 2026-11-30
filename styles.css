@@ -87,6 +87,8 @@ body::after {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
   margin-bottom: 40px;
   padding: 20px 28px;
   background: var(--bg-card);
@@ -129,6 +131,23 @@ body::after {
   opacity: 0.3;
   filter: blur(12px);
   z-index: -1;
+}
+
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
 }
 
 .brand-text h1 {
@@ -177,6 +196,7 @@ body::after {
 
 .controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -790,3 +810,73 @@ button.primary:hover {
   opacity: 0.7;
   margin-bottom: 2px;
 }
+
+.modal.modal-wide {
+  max-width: 540px;
+}
+
+.update-status-box {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.update-status-box.is-available {
+  border-color: rgba(255, 59, 92, 0.45);
+  background: rgba(255, 59, 92, 0.08);
+}
+
+.update-status-box.is-up-to-date {
+  border-color: rgba(16, 217, 126, 0.35);
+  background: rgba(16, 217, 126, 0.08);
+}
+
+.update-status-box.is-error {
+  border-color: rgba(255, 176, 32, 0.4);
+  background: rgba(255, 176, 32, 0.08);
+}
+
+.update-status-headline {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.update-status-details {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.update-notes-box {
+  max-height: 170px;
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  line-height: 1.5;
+}
+
+.update-progress-section {
+  margin-top: 8px;
+  margin-bottom: 8px;
+}
+
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+

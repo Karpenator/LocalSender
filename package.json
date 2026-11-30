@@ -9,8 +9,46 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "check": "node --check main.js && node --check preload.js && node --check renderer.js && node --check transfer-utils.js",
-    "build": "electron-builder"
+    "check": "node --check main.js && node --check preload.js && node --check renderer.js && node --check transfer-utils.js && node --check update-utils.js",
+    "build": "electron-builder",
+    "build:win": "electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.karpenator.localsender",
+    "productName": "LocalSender",
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer.js",
+      "transfer-utils.js",
+      "update-utils.js",
+      "index.html",
+      "styles.css",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.${ext}"
+    }
   },
   "dependencies": {
     "archiver": "^8.0.0",

@@ -7,6 +7,7 @@ const {
   createTransferHeader,
   parseTransferHeader,
   sanitizeFilename,
+  buildUniqueRelativePath,
   normalizeRemoteAddress
 } = require('../transfer-utils');
 
@@ -59,4 +60,11 @@ test('normalizes IPv4-mapped socket addresses', () => {
   assert.equal(normalizeRemoteAddress('::1'), '127.0.0.1');
   assert.equal(normalizeRemoteAddress('192.168.1.10'), '192.168.1.10');
   assert.equal(normalizeRemoteAddress('not-an-ip'), null);
+});
+
+test('preserves nested folder paths when generating unique duplicate names', () => {
+  assert.equal(buildUniqueRelativePath('Camera/2026/IMG_01.jpg', 0), 'Camera/2026/IMG_01.jpg');
+  assert.equal(buildUniqueRelativePath('Camera/2026/IMG_01.jpg', 1), 'Camera/2026/IMG_01 (1).jpg');
+  assert.equal(buildUniqueRelativePath('report.pdf', 2), 'report (2).pdf');
+  assert.equal(buildUniqueRelativePath('Folder/README', 3), 'Folder/README (3)');
 });

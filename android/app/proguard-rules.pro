@@ -1,0 +1,3 @@
+-keep class com.karpenator.localsender.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

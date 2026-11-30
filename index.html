@@ -20,7 +20,10 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>LocalSender</h1>
+          <div class="brand-title-row">
+            <h1>LocalSender</h1>
+            <span class="version-pill" id="appVersionBadge">v1.0.0</span>
+          </div>
           <p>Быстрая и безопасная передача файлов по локальной сети</p>
         </div>
         <div class="status-pill">
@@ -29,13 +32,29 @@
         </div>
       </div>
       <div class="controls">
-        <button id="refreshBtn" class="primary">
+        <button id="refreshBtn" class="primary" title="Повторить поиск устройств в локальной сети">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="23 4 23 10 17 10"/>
             <polyline points="1 20 1 14 7 14"/>
             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
           </svg>
           Обновить
+        </button>
+        <button id="connectIpBtn" title="Подключить телефон или ПК по IP-адресу">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="2" y1="12" x2="22" y2="12"/>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+          По IP
+        </button>
+        <button id="checkUpdateBtn" title="Проверить наличие новой версии на GitHub Releases">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Проверить обновление приложения
         </button>
         <button id="settingsBtn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -86,7 +105,7 @@
           Доступные устройства
           <span class="count" id="deviceCount">0</span>
         </div>
-        <div class="hint">💡 Перетащите файл или папку на иконку пользователя для отправки</div>
+        <div class="hint">💡 Перетащите файл или папку на иконку ПК или Android-телефона для отправки</div>
       </div>
       <div class="users-container" id="usersContainer">
         <!-- Dynamic devices will appear here -->
@@ -132,6 +151,54 @@
       <div class="modal-actions">
         <button id="cancelSettings">Отмена</button>
         <button class="primary" id="saveSettings">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- App Update Modal -->
+  <div class="modal-overlay" id="updateModal">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
+      <h2 id="updateModalTitle">Обновление приложения</h2>
+      <p id="updateCurrentVersionText">Проверка текущей версии…</p>
+
+      <div class="update-status-box" id="updateStatusBox">
+        <div class="update-status-headline" id="updateStatusHeadline">Проверка обновлений на GitHub Releases…</div>
+        <div class="update-status-details" id="updateStatusDetails">Подождите несколько секунд.</div>
+      </div>
+
+      <div class="update-notes-box" id="updateNotesBox" style="display: none;"></div>
+
+      <div class="update-progress-section" id="updateProgressSection" style="display: none;">
+        <div class="card-progress-bar" style="height: 8px;">
+          <div class="card-progress-fill" id="updateProgressFill"></div>
+        </div>
+        <div class="update-progress-meta">
+          <span id="updateProgressPercent">0%</span>
+          <span id="updateProgressBytes">Подготовка загрузки…</span>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="openReleasePageBtn" type="button">Страница релиза</button>
+        <button id="cancelUpdateDownloadBtn" type="button" style="display: none;">Отменить загрузку</button>
+        <button id="closeUpdateModalBtn" type="button">Закрыть</button>
+        <button class="primary" id="installUpdateBtn" type="button" style="display: none;">Скачать и установить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Connect by IP Modal -->
+  <div class="modal-overlay" id="connectIpModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="connectIpTitle">
+      <h2 id="connectIpTitle">Подключение по IP</h2>
+      <p>Введите локальный IP-адрес телефона Android или другого ПК, если сеть блокирует автопоиск</p>
+      <div class="field">
+        <label for="manualIpInput">IPv4-адрес устройства</label>
+        <input type="text" id="manualIpInput" placeholder="192.168.1.45" maxlength="32"/>
+      </div>
+      <div class="modal-actions">
+        <button id="cancelConnectIp">Отмена</button>
+        <button class="primary" id="confirmConnectIp">Подключить</button>
       </div>
     </div>
   </div>
